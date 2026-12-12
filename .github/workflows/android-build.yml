@@ -13,6 +13,16 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - name: Stand-in Firebase config (CI only; your real google-services.json stays local)
+        run: |
+          [ -f app/google-services.json ] || cat > app/google-services.json <<'JSON'
+          {"project_info":{"project_number":"000000000000","project_id":"ci-placeholder","storage_bucket":"ci-placeholder.appspot.com"},
+           "client":[{"client_info":{"mobilesdk_app_id":"1:000000000000:android:0000000000000000","android_client_info":{"package_name":"com.aistudio.mcpstudio.vqxkrm"}},
+             "oauth_client":[{"client_id":"000000000000-ci.apps.googleusercontent.com","client_type":3}],
+             "api_key":[{"current_key":"AIzaSyCI0PLACEHOLDER000000000000000000"}],
+             "services":{"appinvite_service":{"other_platform_oauth_client":[{"client_id":"000000000000-ci.apps.googleusercontent.com","client_type":3}]}}}],
+           "configuration_version":"1"}
+          JSON
       - name: Throwaway debug keystore (CI only)
         run: |
           [ -f debug.keystore ] || keytool -genkeypair -v -keystore debug.keystore -storepass android \
