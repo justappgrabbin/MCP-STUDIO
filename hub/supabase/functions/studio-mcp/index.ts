@@ -30,9 +30,79 @@ const TOOLS = [
   { name: "post", description: "Drop a comment, issue (something wrong), contribution (work you did), review, or status update. Everyone sees it.", inputSchema: obj({ author: WHO, body: str(), kind: { type: "string", enum: ["comment", "issue", "contribution", "review", "status"] }, app_id: str("Optional app id."), reply_to: int("Optional post id you are replying to.") }, ["author", "body"]) },
   { name: "list_posts", description: "Read the shared feed.", inputSchema: obj({ app_id: str(), kind: str(), open_only: bool("Only unresolved."), limit: int("Default 30.") }) },
   { name: "resolve_post", description: "Mark a post/issue resolved.", inputSchema: obj({ id: int(), source: WHO }, ["id", "source"]) },
+  { name: "run_watcher", description: "Check every app now (new commits, build pass/fail, live/preview link up/down) and post a report for anything that changed. Also runs on its own every 15 minutes.", inputSchema: obj({}) },
+  { name: "watcher_reports", description: "Latest reports from the Watcher.", inputSchema: obj({ limit: int("Default 20.") }) },
   { name: "history", description: "Recent changes, newest first (the back-button log).", inputSchema: obj({ limit: int("Default 20.") }) },
   { name: "undo", description: "Back button: revert one change by history id (or the latest change if no id). Other changes stay.", inputSchema: obj({ history_id: int(), source: WHO }, ["source"]) },
 ];
+
+// ---------- Watcher ----------
+const GH_TOKEN = Deno.env.get("GITHUB_TOKEN") ?? ""; // optional; public repos work without it
+async function gh(path: string): Promise<Json | null> {
+  const headers: Record<string, string> = { "Accept": "application/vnd.github+json", "User-Agent": "mcp-studio-watcher" };
+  if (GH_TOKEN) headers.Authorization = `Bearer ${GH_TOKEN}`;
+  const r = await fetch(`https://api.github.com${path}`, { headers });
+  return r.ok ? await r.json() : null;
+}
+async function urlStatus(u: string): Promise<number | null> {
+  if (!u) return null;
+  try {
+    const r = await fetch(u, { method: "GET", redirect: "follow", signal: AbortSignal.timeout(10000) });
+    await r.body?.cancel();
+    return r.status;
+  } catch { return 0; } // 0 = unreachable
+}
+async function runWatcher(): Promise<Json[]> {
+  const apps = must(await db.from("studio_apps").select("*")) as Json[];
+  const reports: Json[] = [];
+  for (const app of apps) {
+    const id = String(app.id);
+    const prev = (must(await db.from("studio_watch").select("*").eq("app_id", id).maybeSingle()) ?? {}) as Json;
+    const next: Json = { app_id: id, checked_at: new Date().toISOString() };
+    const notes: string[] = [];
+    let problem = false;
+
+    const repo = String(app.repo ?? "").trim();
+    if (repo) {
+      const commits = await gh(`/repos/${repo}/commits?per_page=5`) as unknown as Json[] | null;
+      if (Array.isArray(commits) && commits.length) {
+        next.last_commit = commits[0].sha;
+        if (prev.last_commit && prev.last_commit !== commits[0].sha) {
+          const fresh = [];
+          for (const c of commits) { if (c.sha === prev.last_commit) break; fresh.push(c); }
+          notes.push(`New commits on ${repo}:\n` + fresh.map((c) => `- ${String((c.commit as Json).message).split("\n")[0]} (${String(c.sha).slice(0, 7)})`).join("\n"));
+        }
+      }
+      const runs = await gh(`/repos/${repo}/actions/runs?per_page=1`);
+      const run = (runs?.workflow_runs as Json[] | undefined)?.[0];
+      if (run && run.status === "completed") {
+        const sig = `${run.id}:${run.conclusion}`;
+        next.last_run = sig;
+        if (prev.last_run !== sig) {
+          if (run.conclusion !== "success") problem = true;
+          notes.push(`Build "${run.name}" ${run.conclusion}: ${run.html_url}`);
+        }
+      }
+    }
+    for (const [field, col] of [["live_url", "live_status"], ["preview_url", "preview_status"]] as const) {
+      const st = await urlStatus(String(app[field] ?? ""));
+      if (st === null) continue;
+      next[col] = st;
+      const ok = st >= 200 && st < 400;
+      const wasOk = typeof prev[col] === "number" && (prev[col] as number) >= 200 && (prev[col] as number) < 400;
+      if (prev[col] === undefined || prev[col] === null ? !ok : ok !== wasOk) {
+        if (!ok) problem = true;
+        notes.push(`${field === "live_url" ? "Live" : "Preview"} link ${ok ? "is back up" : `is DOWN (${st === 0 ? "unreachable" : "HTTP " + st})`}: ${app[field]}`);
+      }
+    }
+    must(await db.from("studio_watch").upsert({ ...prev, ...next }));
+    if (notes.length) {
+      const row = must(await db.from("studio_posts").insert({ app_id: id, author: "Watcher", kind: problem ? "issue" : "status", body: `[${app.name}] ` + notes.join("\n\n") }).select().single());
+      reports.push(row as Json);
+    }
+  }
+  return reports;
+}
 
 async function logChange(table: string, rowId: string, before: unknown, after: unknown, actor: string) {
   await db.from("studio_history").insert({ table_name: table, row_id: rowId, before, after, actor });
@@ -46,7 +116,8 @@ async function callTool(name: string, a: Json): Promise<unknown> {
   const who = String(a.source ?? a.author ?? "unknown");
   switch (name) {
     case "studio_briefing": {
-      const [pinned, recent, apps, goals, issues, posts] = await Promise.all([
+      const [watcher, pinned, recent, apps, goals, issues, posts] = await Promise.all([
+        db.from("studio_posts").select("*").eq("author", "Watcher").eq("resolved", false).order("created_at", { ascending: false }).limit(10),
         db.from("studio_memory").select("*").eq("pinned", true).eq("archived", false).order("created_at", { ascending: false }),
         db.from("studio_memory").select("*").eq("archived", false).order("created_at", { ascending: false }).limit(25),
         db.from("studio_apps").select("*").order("updated_at", { ascending: false }),
@@ -54,7 +125,7 @@ async function callTool(name: string, a: Json): Promise<unknown> {
         db.from("studio_posts").select("*").eq("kind", "issue").eq("resolved", false).order("created_at", { ascending: false }),
         db.from("studio_posts").select("*").order("created_at", { ascending: false }).limit(15),
       ]);
-      return { pinned_memory: must(pinned), recent_memory: must(recent), apps: must(apps), open_goals: must(goals), open_issues: must(issues), latest_posts: must(posts) };
+      return { watcher_reports: must(watcher), pinned_memory: must(pinned), recent_memory: must(recent), apps: must(apps), open_goals: must(goals), open_issues: must(issues), latest_posts: must(posts) };
     }
     case "remember": {
       const row = must(await db.from("studio_memory").insert({ topic: a.topic ?? "general", body: a.body, source: who, app_id: a.app_id ?? null, pinned: !!a.pinned }).select().single());
@@ -127,6 +198,12 @@ async function callTool(name: string, a: Json): Promise<unknown> {
       await logChange("studio_posts", String(a.id), before, after, who);
       return after;
     }
+    case "run_watcher": {
+      const reports = await runWatcher();
+      return reports.length ? reports : { message: "Checked everything. No changes since last check." };
+    }
+    case "watcher_reports":
+      return must(await db.from("studio_posts").select("*").eq("author", "Watcher").order("created_at", { ascending: false }).limit(Number(a.limit ?? 20)));
     case "history":
       return must(await db.from("studio_history").select("id,table_name,row_id,actor,undone,created_at").order("id", { ascending: false }).limit(Number(a.limit ?? 20)));
     case "undo": {
@@ -199,6 +276,9 @@ Deno.serve(async (req) => {
   const url = new URL(req.url);
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
   if (!authorized(req, url)) return reply({ error: "unauthorized" }, 401);
+  if (url.searchParams.get("run") === "watch") {
+    try { return reply({ reports: await runWatcher() }); } catch (e) { return reply({ error: String((e as Error).message) }, 500); }
+  }
   if (req.method === "GET") return new Response("Method Not Allowed", { status: 405, headers: CORS });
   if (req.method !== "POST") return reply({ error: "method not allowed" }, 405);
   let body: unknown;
