@@ -18,14 +18,15 @@ export type HubEvent = {
 // DISEMINER takes a sentence's first token as its subject; leading articles/determiners
 // would make every sentence about "the". Strip them from the input (the tool itself is untouched).
 const forDiseminer = (text: string) =>
-  text.replace(/(^|[.!?]\s+)(the|a|an|this|that|these|those|our|my|your|its|their)\s+/gi, "$1");
+  text.replace(/^\s*\[[^\]]*\]\s*/, "").replace(/(^|[.!?]\s+)(the|a|an|this|that|these|those|our|my|your|its|their)\s+/gi, "$1");
 
 const display = (who: string) => (who === "Celestial" ? "You" : who === "Watcher" ? "The watcher" : who);
 
 export function kleinRecap(events: HubEvent[]): { participants: { who: string; text: string; coverage: unknown }[]; agreements: string[]; disagreements: string[] } {
   // ---- DISEMINER: observe all text, extract claims per author, cross-reference across authors
   const dis = new DiseminerAutomaton();
-  const withText = events.filter((e) => e.text && e.text.trim().length > 0);
+  // Only participants' own words are claims; the watcher's system reports are not.
+  const withText = events.filter((e) => e.who !== "Watcher" && e.text && e.text.trim().length > 0);
   for (const e of withText) dis.run({ operation: "observe", text: forDiseminer(e.text!) });
   const original = new Map<string, string>(); // stripped sentence -> sentence as written
   for (const e of withText) for (const sent of e.text!.split(/[.!?]+/).map((x) => x.trim()).filter(Boolean)) original.set(forDiseminer(sent).trim(), sent);
@@ -38,20 +39,22 @@ export function kleinRecap(events: HubEvent[]): { participants: { who: string; t
   dis.ownedState.crossReferenceClaims(claims); // the engine's own cross-reference, across every author at once
   const byId = new Map(claims.map((c) => [c.id, c]));
   const pairKey = (a: any, b: any) => [a.id, b.id].sort().join("|");
-  const seenA = new Set<string>(), seenD = new Set<string>();
+  const seenA = new Set<string>(), seenD = new Set<string>(); // by claim pair, then by rendered line
   const agreements: string[] = [], disagreements: string[] = [];
   for (const c of claims) {
     for (const id of c.supports) {
       const o = byId.get(id);
       if (!o || o.source === c.source || seenA.has(pairKey(c, o))) continue;
       seenA.add(pairKey(c, o));
-      agreements.push(`${display(c.source)} and ${display(o.source)} agree on "${c.subject} ${c.predicate}": "${said(c)}" / "${said(o)}"`);
+      const line = `${display(c.source)} and ${display(o.source)} agree on "${c.subject} ${c.predicate}": "${said(c)}" / "${said(o)}".`;
+      if (!agreements.includes(line)) agreements.push(line);
     }
     for (const id of c.contradictions) {
       const o = byId.get(id);
       if (!o || o.source === c.source || seenD.has(pairKey(c, o))) continue;
       seenD.add(pairKey(c, o));
-      disagreements.push(`${display(c.source)} and ${display(o.source)} disagree about "${c.subject}": "${said(c)}" vs "${said(o)}"`);
+      const line = `${display(c.source)} and ${display(o.source)} disagree about "${c.subject}": "${said(c)}" vs "${said(o)}".`;
+      if (!disagreements.includes(line)) disagreements.push(line);
     }
   }
 

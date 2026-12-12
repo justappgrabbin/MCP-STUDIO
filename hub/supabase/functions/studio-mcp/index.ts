@@ -245,6 +245,8 @@ async function buildKleinRecap(sinceHours: number): Promise<string> {
     const cut = x.slice(0, 160);
     return cut.slice(0, Math.max(cut.lastIndexOf(" "), 100)).replace(/[,;:.\s]+$/, "") + "…";
   };
+  // quoted objects: no sentence-final punctuation inside, since the paraphraser ends each clause itself
+  const q = (x: unknown) => `"${clip(x).replace(/[.!?]+$/, "")}"`;
   const t = (r: Json) => Date.parse(String(r.created_at));
   const byId = new Map(P.map((p) => [p.id, p]));
   const verb: Record<string, string> = { comment: "commented", issue: "flagged a problem", contribution: "reported doing", review: "reviewed", status: "noted" };
@@ -254,15 +256,15 @@ async function buildKleinRecap(sinceHours: number): Promise<string> {
     const parent = p.reply_to ? byId.get(p.reply_to) : null;
     const relation = parent
       ? `answered ${parent.author === "Celestial" ? "you" : parent.author}${on}:`
-      : `${verb[String(p.kind)] ?? "posted"}${on}:`;
-    events.push({ who: String(p.author), relation, object: `"${clip(p.body)}"`, time: t(p), text: String(p.body) });
+      : `${verb[String(p.kind)] ?? "posted"}${on}${p.kind === "issue" && p.resolved ? " (since resolved)" : ""}:`;
+    events.push({ who: String(p.author), relation, object: q(p.body), time: t(p), text: String(p.body) });
   }
-  for (const m of M) events.push({ who: String(m.source), relation: "saved for everyone to remember:", object: `"${clip(m.body)}"`, time: t(m), text: String(m.body) });
+  for (const m of M) events.push({ who: String(m.source), relation: "saved for everyone to remember:", object: q(m.body), time: t(m), text: String(m.body) });
   for (const h of H) {
     if (h.table_name === "studio_posts" || h.table_name === "studio_memory") continue;
     const a = (h.after ?? {}) as Json;
     if (h.table_name === "studio_apps") events.push({ who: String(h.actor), relation: "updated", object: `${a.name ?? h.row_id}${typeof a.progress === "number" ? ` to ${a.progress}%` : ""}${a.status ? ` (${a.status})` : ""}`, time: t(h) });
-    else if (h.table_name === "studio_goals") events.push({ who: String(h.actor), relation: a.done ? "finished the goal" : "set the goal", object: `"${clip(a.title)}"`, time: t(h) });
+    else if (h.table_name === "studio_goals") events.push({ who: String(h.actor), relation: a.done ? "finished the goal" : "set the goal", object: q(a.title), time: t(h) });
   }
   const span = sinceHours === 24 ? "In the last day" : sinceHours < 24 ? `In the last ${count(sinceHours, "hour")}` : `Over the last ${count(Math.round(sinceHours / 24), "day")}`;
   const tail = `${apps.length ? `Where things stand: ${listJoin(apps.map((a) => `${a.name} at ${a.progress ?? 0}%${a.status ? ` (${a.status})` : ""}`))}. ` : ""}${open.length ? `There ${open.length === 1 ? "is" : "are"} ${count(open.length, "open issue")}.` : "There are no open issues."}`;
