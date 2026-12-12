@@ -1434,6 +1434,9 @@ class StudioViewModel(
         reportStatus(if (tokenValue.isBlank()) "Cleared $label credential." else "Encrypted & stored $label in Keystore.")
     }
 
+    fun getHubUrl(): String =
+        credentialVault.getSecret(currentUserId, CredentialVault.KEY_HUB_URL)
+
     fun getMaskedCredential(keyName: String): String =
         credentialVault.maskedPreview(currentUserId, keyName)
 

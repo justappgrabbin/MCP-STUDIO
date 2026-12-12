@@ -107,6 +107,7 @@ class CredentialVault(context: Context) {
         const val KEY_OPENAI_KEY = "openai_api_key"
         const val KEY_ANTHROPIC_KEY = "anthropic_api_key"
         const val KEY_CUSTOM_AI_KEY = "custom_ai_api_key"
+        const val KEY_HUB_URL = "studio_hub_url"
 
         fun mcpTokenKey(serverId: String): String = "mcp_token_$serverId"
         fun contributorKey(contributorId: String): String = "contrib_key_$contributorId"

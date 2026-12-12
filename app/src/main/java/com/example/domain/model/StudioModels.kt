@@ -11,6 +11,7 @@ enum class StudioSection(
     val label: String,
     val group: String
 ) {
+    STUDIO_HUB("studio_hub", "Studio Hub", "Command"),
     GOALS("goals", "Goals", "Command"),
     PROJECTS("projects", "Projects", "Command"),
     WORKFORCE("workforce", "AI Workforce", "Orchestration"),

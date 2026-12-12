@@ -30,6 +30,7 @@ import com.example.ui.viewmodel.StudioViewModel
 import kotlinx.coroutines.launch
 
 private fun iconForSection(section: StudioSection): ImageVector = when (section) {
+    StudioSection.STUDIO_HUB -> Icons.Default.Hub
     StudioSection.GOALS -> Icons.Default.Flag
     StudioSection.PROJECTS -> Icons.Default.FolderSpecial
     StudioSection.WORKFORCE -> Icons.Default.Groups
@@ -47,7 +48,7 @@ private fun iconForSection(section: StudioSection): ImageVector = when (section)
 }
 
 private enum class StudioHub(val label: String, val icon: ImageVector, val sections: List<StudioSection>) {
-    GOALS_HUB("Goals", Icons.Default.Flag, listOf(StudioSection.GOALS, StudioSection.PROJECTS)),
+    GOALS_HUB("Goals", Icons.Default.Flag, listOf(StudioSection.STUDIO_HUB, StudioSection.GOALS, StudioSection.PROJECTS)),
     WORKFORCE_HUB("Workforce", Icons.Default.Groups, listOf(StudioSection.WORKFORCE, StudioSection.TASKS, StudioSection.ACTIVITY)),
     DEV_HUB("Code", Icons.Default.Code, listOf(StudioSection.DEV_WORKSPACE, StudioSection.TERMINAL, StudioSection.CHANGES)),
     MCP_CHAT_HUB("MCP & AI", Icons.Default.Extension, listOf(StudioSection.MCP_STUDIO, StudioSection.AI_CHAT, StudioSection.KNOWLEDGE)),
@@ -224,6 +225,7 @@ fun StudioMainScreen(
 
                             Box(modifier = Modifier.weight(1f)) {
                                 when (currentSection) {
+                                    StudioSection.STUDIO_HUB -> StudioHubScreen(dash, viewModel)
                                     StudioSection.GOALS -> GoalsWorkspaceScreen(dash, viewModel) { currentSection = it }
                                     StudioSection.PROJECTS -> ProjectsScreen(dash, githubState, viewModel)
                                     StudioSection.WORKFORCE -> AiWorkforceScreen(dash, viewModel)

@@ -24,7 +24,7 @@ const obj = (props: Json, required: string[] = []) => ({ type: "object", propert
 const WHO = str("Who is acting, e.g. 'Claude', 'ChatGPT', 'Grok', 'Kimi', 'Gemini', 'Celestial'.");
 
 const TOOLS = [
-  { name: "studio_briefing", description: "START HERE every conversation. Returns pinned memory, recent memory, every app with status/progress/preview link, open goals, open issues and the latest posts, so you are caught up without the user repeating themselves.", inputSchema: obj({}) },
+  { name: "studio_briefing", description: "START HERE every conversation. Returns the written recap of the last day, pinned memory, recent memory, every app with status/progress/preview link, open goals, open issues and the latest posts, so you are caught up without the user repeating themselves.", inputSchema: obj({}) },
   { name: "remember", description: "Save something the user told you (a decision, preference, fact, plan) so every other AI connected to the studio knows it too.", inputSchema: obj({ topic: str("Short topic, e.g. 'preferences', 'swarm', an app id."), body: str("What to remember, in plain words."), source: WHO, app_id: str("Optional app id this belongs to."), pinned: bool("Pin if it should show in every briefing.") }, ["body", "source"]) },
   { name: "recall", description: "Search shared memory. Use before asking the user something they may already have told another AI.", inputSchema: obj({ query: str("Words to search for. Empty = most recent."), topic: str("Optional topic filter."), limit: int("Default 20.") }) },
   { name: "forget", description: "Archive a memory (kept in history, can be undone).", inputSchema: obj({ id: int(), source: WHO }, ["id", "source"]) },
@@ -37,6 +37,7 @@ const TOOLS = [
   { name: "list_posts", description: "Read the shared feed.", inputSchema: obj({ app_id: str(), kind: str(), open_only: bool("Only unresolved."), limit: int("Default 30.") }) },
   { name: "resolve_post", description: "Mark a post/issue resolved.", inputSchema: obj({ id: int(), source: WHO }, ["id", "source"]) },
   { name: "summary", description: "Summary of the work done by each participant (each AI and Celestial): their comments, issues, contributions, reviews, replies written and received, memories saved and board changes, plus what the system/Watcher reported.", inputSchema: obj({ since_hours: int("Look-back window, default 24.") }) },
+  { name: "recap", description: "The written recap: what each participant did, replies between them, what the system reported, and where every app stands, in plain sentences.", inputSchema: obj({ since_hours: int("Look-back window, default 24.") }) },
   { name: "run_watcher", description: "Check every app now (new commits, build pass/fail, live/preview link up/down) and post a report for anything that changed. Also runs on its own every 15 minutes.", inputSchema: obj({}) },
   { name: "watcher_reports", description: "Latest reports from the Watcher.", inputSchema: obj({ limit: int("Default 20.") }) },
   { name: "history", description: "Recent changes, newest first (the back-button log).", inputSchema: obj({ limit: int("Default 20.") }) },
@@ -123,7 +124,12 @@ async function buildSummary(sinceHours: number): Promise<Json> {
   const byId = new Map(P.map((p) => [p.id, p]));
   const people: Record<string, Json> = {};
   const who = (n: string) => (people[n] ??= { posts: {}, replies_written: [], replies_received: [], remembered: [], changes: [] }) as Record<string, any>;
-  const clip = (s: unknown) => String(s ?? "").replace(/\s+/g, " ").slice(0, 160);
+  const clip = (s: unknown) => {
+    const t = String(s ?? "").replace(/\s+/g, " ").trim();
+    if (t.length <= 160) return t;
+    const cut = t.slice(0, 160);
+    return cut.slice(0, Math.max(cut.lastIndexOf(" "), 100)).replace(/[,;:.\s]+$/, "") + "…";
+  };
   for (const p of P) {
     const w = who(String(p.author));
     (w.posts[String(p.kind)] ??= []).push({ id: p.id, app: p.app_id, text: clip(p.body), resolved: p.resolved });
@@ -150,6 +156,76 @@ async function buildSummary(sinceHours: number): Promise<Json> {
   return { window_hours: sinceHours, overview: lines, by_participant: people, system };
 }
 
+// ---------- Recap: the summary written out as prose (Klein AutoNovel style: event log -> ordered sentences) ----------
+function listJoin(xs: string[]): string {
+  if (xs.length <= 1) return xs.join("");
+  return xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
+}
+function count(n: number, one: string, many = one + "s"): string {
+  const words = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+  return `${n <= 10 ? words[n] : n} ${n === 1 ? one : many}`;
+}
+const NOUN: Record<string, [string, string]> = {
+  comment: ["comment", "comments"], issue: ["issue", "issues"], contribution: ["contribution", "contributions"],
+  review: ["review", "reviews"], status: ["status update", "status updates"],
+};
+async function buildRecap(sinceHours: number): Promise<string> {
+  const s = await buildSummary(sinceHours) as any;
+  const apps = must(await db.from("studio_apps").select("id,name,progress,status")) as Json[];
+  const appName = (id: unknown) => String(apps.find((a) => a.id === id)?.name ?? id ?? "");
+  const openIssues = must(await db.from("studio_posts").select("id").eq("kind", "issue").eq("resolved", false)) as Json[];
+  const span = sinceHours === 24 ? "In the last day" : sinceHours < 24 ? `In the last ${count(sinceHours, "hour")}` : `Over the last ${count(Math.round(sinceHours / 24), "day")}`;
+  const paras: string[] = [];
+  const names = Object.keys(s.by_participant).sort((a, b) => (a === "Celestial" ? -1 : b === "Celestial" ? 1 : a.localeCompare(b)));
+
+  for (const name of names) {
+    const w = s.by_participant[name];
+    const subj = name === "Celestial" ? "You" : name;
+    const pro = name === "Celestial" ? "You" : "They";
+    const sentences: string[] = [];
+    const did: string[] = [];
+    for (const [kind, items] of Object.entries(w.posts) as [string, any[]][]) {
+      const [one, many] = NOUN[kind] ?? [kind, kind + "s"];
+      did.push(`posted ${count(items.length, one, many)}`);
+    }
+    if (w.remembered.length) did.push(`saved ${count(w.remembered.length, "memory", "memories")}`);
+    if (w.changes.length) did.push(`made ${count(w.changes.length, "change")} to the board`);
+    if (did.length) sentences.push(`${subj} ${listJoin(did)}.`);
+
+    const contrib = (w.posts.contribution ?? []).slice(-2);
+    for (const c of contrib) sentences.push(`${pro} reported doing this${c.app ? ` on ${appName(c.app)}` : ""}: "${c.text}"`);
+    const issues = (w.posts.issue ?? []).slice(-2);
+    for (const i of issues) sentences.push(`${pro} flagged a problem${i.app ? ` with ${appName(i.app)}` : ""}${i.resolved ? " (since resolved)" : ""}: "${i.text}"`);
+    for (const r of w.replies_written.slice(-2)) sentences.push(`${pro} answered ${r.to_author === "Celestial" ? "you" : r.to_author}: "${r.text}"`);
+    for (const r of w.replies_received.slice(-2)) sentences.push(`${r.from === "Celestial" ? "You" : r.from} replied to ${name === "Celestial" ? "you" : "them"}: "${r.text}"`);
+    const prog = w.changes.filter((c: any) => c.table === "apps" && typeof c.progress === "number").slice(-1)[0];
+    if (prog) sentences.push(`${pro} moved ${appName(prog.row)} to ${prog.progress}%.`);
+    const goalsDone = w.changes.filter((c: any) => c.table === "goals").length;
+    if (goalsDone) sentences.push(`${pro} worked on ${count(goalsDone, "goal")}.`);
+    const mem = w.remembered.slice(-2);
+    if (mem.length) sentences.push(`${pro} saved this for everyone to remember: ${mem.map((m: any) => `"${m.text}"`).join(" and ")}`);
+    if (sentences.length) paras.push(sentences.join(" "));
+  }
+
+  if (s.system) {
+    const sys = s.system.posts;
+    const probs = (sys.issue ?? []) as any[];
+    const ok = (sys.status ?? []) as any[];
+    const parts: string[] = [];
+    if (probs.length) parts.push(`The watcher caught ${count(probs.length, "problem")}: ${probs.slice(-3).map((p) => `"${p.text}"`).join("; ")}.`);
+    if (ok.length) parts.push(`It also noted ${count(ok.length, "change")}, most recently: "${ok[ok.length - 1].text}"`);
+    if (parts.length) paras.push(parts.join(" "));
+  }
+
+  const head = names.length || s.system
+    ? `${span}, ${listJoin(names.map((n) => (n === "Celestial" ? "you" : n)).concat(s.system ? ["the watcher"] : []))} ${names.length + (s.system ? 1 : 0) === 1 ? "was" : "were"} active.`
+    : `${span}, nothing new happened in the studio.`;
+  const tail: string[] = [];
+  if (apps.length) tail.push(`Where things stand: ${listJoin(apps.map((a) => `${a.name} at ${a.progress ?? 0}%${a.status ? ` (${a.status})` : ""}`))}.`);
+  tail.push(openIssues.length ? `There ${openIssues.length === 1 ? "is" : "are"} ${count(openIssues.length, "open issue")}.` : "There are no open issues.");
+  return [head, ...paras, tail.join(" ")].join("\n\n");
+}
+
 async function logChange(table: string, rowId: string, before: unknown, after: unknown, actor: string) {
   await db.from("studio_history").insert({ table_name: table, row_id: rowId, before, after, actor });
 }
@@ -171,8 +247,8 @@ async function callTool(name: string, a: Json): Promise<unknown> {
         db.from("studio_posts").select("*").eq("kind", "issue").eq("resolved", false).order("created_at", { ascending: false }),
         db.from("studio_posts").select("*").order("created_at", { ascending: false }).limit(15),
       ]);
-      const last24 = await buildSummary(24);
-      return { last_24h: last24.overview, watcher_reports: must(watcher), pinned_memory: must(pinned), recent_memory: must(recent), apps: must(apps), open_goals: must(goals), open_issues: must(issues), latest_posts: must(posts) };
+      const recap = await buildRecap(24);
+      return { recap, watcher_reports: must(watcher), pinned_memory: must(pinned), recent_memory: must(recent), apps: must(apps), open_goals: must(goals), open_issues: must(issues), latest_posts: must(posts) };
     }
     case "remember": {
       const row = must(await db.from("studio_memory").insert({ topic: a.topic ?? "general", body: a.body, source: who, app_id: a.app_id ?? null, pinned: !!a.pinned }).select().single());
@@ -247,6 +323,8 @@ async function callTool(name: string, a: Json): Promise<unknown> {
     }
     case "summary":
       return await buildSummary(Number(a.since_hours ?? 24));
+    case "recap":
+      return { recap: await buildRecap(Number(a.since_hours ?? 24)) };
     case "run_watcher": {
       const reports = await runWatcher();
       return reports.length ? reports : { message: "Checked everything. No changes since last check." };
