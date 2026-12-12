@@ -7,7 +7,13 @@ const db = createClient(
   Deno.env.get("SUPABASE_URL")!,
   Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
 );
-const STUDIO_KEY = Deno.env.get("STUDIO_KEY") ?? "";
+let STUDIO_KEY = Deno.env.get("STUDIO_KEY") ?? "";
+async function loadKey(): Promise<string> {
+  if (STUDIO_KEY) return STUDIO_KEY;
+  const { data } = await db.from("studio_config").select("v").eq("k", "studio_key").maybeSingle();
+  STUDIO_KEY = (data as { v?: string } | null)?.v ?? "";
+  return STUDIO_KEY;
+}
 const PROTOCOL = "2025-06-18";
 
 type Json = Record<string, unknown>;
@@ -30,6 +36,7 @@ const TOOLS = [
   { name: "post", description: "Drop a comment, issue (something wrong), contribution (work you did), review, or status update. Everyone sees it.", inputSchema: obj({ author: WHO, body: str(), kind: { type: "string", enum: ["comment", "issue", "contribution", "review", "status"] }, app_id: str("Optional app id."), reply_to: int("Optional post id you are replying to.") }, ["author", "body"]) },
   { name: "list_posts", description: "Read the shared feed.", inputSchema: obj({ app_id: str(), kind: str(), open_only: bool("Only unresolved."), limit: int("Default 30.") }) },
   { name: "resolve_post", description: "Mark a post/issue resolved.", inputSchema: obj({ id: int(), source: WHO }, ["id", "source"]) },
+  { name: "summary", description: "Summary of the work done by each participant (each AI and Celestial): their comments, issues, contributions, reviews, replies written and received, memories saved and board changes, plus what the system/Watcher reported.", inputSchema: obj({ since_hours: int("Look-back window, default 24.") }) },
   { name: "run_watcher", description: "Check every app now (new commits, build pass/fail, live/preview link up/down) and post a report for anything that changed. Also runs on its own every 15 minutes.", inputSchema: obj({}) },
   { name: "watcher_reports", description: "Latest reports from the Watcher.", inputSchema: obj({ limit: int("Default 20.") }) },
   { name: "history", description: "Recent changes, newest first (the back-button log).", inputSchema: obj({ limit: int("Default 20.") }) },
@@ -104,6 +111,45 @@ async function runWatcher(): Promise<Json[]> {
   return reports;
 }
 
+// ---------- Summary: who did what, replies, and system activity ----------
+async function buildSummary(sinceHours: number): Promise<Json> {
+  const since = new Date(Date.now() - sinceHours * 3600_000).toISOString();
+  const [posts, mem, hist] = await Promise.all([
+    db.from("studio_posts").select("*").gte("created_at", since).order("created_at"),
+    db.from("studio_memory").select("*").gte("created_at", since).order("created_at"),
+    db.from("studio_history").select("id,table_name,row_id,actor,after,created_at").gte("created_at", since).order("created_at"),
+  ]);
+  const P = must(posts) as Json[], M = must(mem) as Json[], H = must(hist) as Json[];
+  const byId = new Map(P.map((p) => [p.id, p]));
+  const people: Record<string, Json> = {};
+  const who = (n: string) => (people[n] ??= { posts: {}, replies_written: [], replies_received: [], remembered: [], changes: [] }) as Record<string, any>;
+  const clip = (s: unknown) => String(s ?? "").replace(/\s+/g, " ").slice(0, 160);
+  for (const p of P) {
+    const w = who(String(p.author));
+    (w.posts[String(p.kind)] ??= []).push({ id: p.id, app: p.app_id, text: clip(p.body), resolved: p.resolved });
+    if (p.reply_to) {
+      const parent = byId.get(p.reply_to);
+      w.replies_written.push({ id: p.id, to: p.reply_to, to_author: parent?.author ?? "?", text: clip(p.body) });
+      if (parent) who(String(parent.author)).replies_received.push({ id: p.id, from: p.author, on: parent.id, text: clip(p.body) });
+    }
+  }
+  for (const m of M) who(String(m.source)).remembered.push({ id: m.id, topic: m.topic, text: clip(m.body) });
+  for (const h of H) {
+    if (h.table_name === "studio_posts" || h.table_name === "studio_memory") continue; // already counted above
+    const after = (h.after ?? {}) as Json;
+    who(String(h.actor)).changes.push({ table: String(h.table_name).replace("studio_", ""), row: h.row_id, what: clip(after.title ?? after.name ?? after.status ?? ""), progress: after.progress });
+  }
+  const system = people["Watcher"] ?? null;
+  delete people["Watcher"];
+  const lines = Object.entries(people).map(([n, w]: [string, any]) => {
+    const kinds = Object.entries(w.posts).map(([k, v]) => `${(v as unknown[]).length} ${k}`).join(", ");
+    return `${n}: ${[kinds, w.replies_written.length && `${w.replies_written.length} replies`, w.remembered.length && `${w.remembered.length} memories`, w.changes.length && `${w.changes.length} board changes`].filter(Boolean).join(", ") || "no activity"}`;
+  });
+  const sys = system as any;
+  if (sys) lines.push(`System (Watcher): ${Object.entries(sys.posts).map(([k, v]) => `${(v as unknown[]).length} ${k}`).join(", ")}`);
+  return { window_hours: sinceHours, overview: lines, by_participant: people, system };
+}
+
 async function logChange(table: string, rowId: string, before: unknown, after: unknown, actor: string) {
   await db.from("studio_history").insert({ table_name: table, row_id: rowId, before, after, actor });
 }
@@ -125,7 +171,8 @@ async function callTool(name: string, a: Json): Promise<unknown> {
         db.from("studio_posts").select("*").eq("kind", "issue").eq("resolved", false).order("created_at", { ascending: false }),
         db.from("studio_posts").select("*").order("created_at", { ascending: false }).limit(15),
       ]);
-      return { watcher_reports: must(watcher), pinned_memory: must(pinned), recent_memory: must(recent), apps: must(apps), open_goals: must(goals), open_issues: must(issues), latest_posts: must(posts) };
+      const last24 = await buildSummary(24);
+      return { last_24h: last24.overview, watcher_reports: must(watcher), pinned_memory: must(pinned), recent_memory: must(recent), apps: must(apps), open_goals: must(goals), open_issues: must(issues), latest_posts: must(posts) };
     }
     case "remember": {
       const row = must(await db.from("studio_memory").insert({ topic: a.topic ?? "general", body: a.body, source: who, app_id: a.app_id ?? null, pinned: !!a.pinned }).select().single());
@@ -198,6 +245,8 @@ async function callTool(name: string, a: Json): Promise<unknown> {
       await logChange("studio_posts", String(a.id), before, after, who);
       return after;
     }
+    case "summary":
+      return await buildSummary(Number(a.since_hours ?? 24));
     case "run_watcher": {
       const reports = await runWatcher();
       return reports.length ? reports : { message: "Checked everything. No changes since last check." };
@@ -232,8 +281,8 @@ const CORS = {
 const reply = (body: unknown, status = 200) =>
   new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 
-function authorized(req: Request, url: URL): boolean {
-  if (!STUDIO_KEY) return false;
+async function authorized(req: Request, url: URL): Promise<boolean> {
+  if (!(await loadKey())) return false;
   const last = url.pathname.split("/").filter(Boolean).pop();
   const bearer = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
   return last === STUDIO_KEY || url.searchParams.get("key") === STUDIO_KEY || bearer === STUDIO_KEY;
@@ -275,7 +324,7 @@ async function handle(msg: Json): Promise<Json | null> {
 Deno.serve(async (req) => {
   const url = new URL(req.url);
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
-  if (!authorized(req, url)) return reply({ error: "unauthorized" }, 401);
+  if (!(await authorized(req, url))) return reply({ error: "unauthorized" }, 401);
   if (url.searchParams.get("run") === "watch") {
     try { return reply({ reports: await runWatcher() }); } catch (e) { return reply({ error: String((e as Error).message) }, 500); }
   }

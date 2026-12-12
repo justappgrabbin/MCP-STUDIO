@@ -8,3 +8,7 @@ create table if not exists public.studio_watch (
   checked_at timestamptz default now()
 );
 alter table public.studio_watch enable row level security;
+
+-- Private connector key, readable only by the hub function (service role).
+create table if not exists public.studio_config (k text primary key, v text not null);
+alter table public.studio_config enable row level security;
