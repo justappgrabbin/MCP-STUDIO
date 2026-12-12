@@ -2,6 +2,7 @@
 // Transport: MCP Streamable HTTP, stateless (each POST is one JSON-RPC message, JSON reply).
 // Auth: one private key (env STUDIO_KEY), given as the last URL path segment, ?key=, or Bearer token.
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { kleinRecap, type HubEvent } from "./klein-recap.ts";
 
 const db = createClient(
   Deno.env.get("SUPABASE_URL")!,
@@ -37,7 +38,7 @@ const TOOLS = [
   { name: "list_posts", description: "Read the shared feed.", inputSchema: obj({ app_id: str(), kind: str(), open_only: bool("Only unresolved."), limit: int("Default 30.") }) },
   { name: "resolve_post", description: "Mark a post/issue resolved.", inputSchema: obj({ id: int(), source: WHO }, ["id", "source"]) },
   { name: "summary", description: "Summary of the work done by each participant (each AI and Celestial): their comments, issues, contributions, reviews, replies written and received, memories saved and board changes, plus what the system/Watcher reported.", inputSchema: obj({ since_hours: int("Look-back window, default 24.") }) },
-  { name: "recap", description: "The written recap: what each participant did, replies between them, what the system reported, and where every app stands, in plain sentences.", inputSchema: obj({ since_hours: int("Look-back window, default 24.") }) },
+  { name: "recap", description: "The written recap, written by Celestial's Klein tools: the Outline Paraphraser tells what each participant did (including replies and what the watcher reported), DISEMINER finds where participants agree or conflict, then where every app stands.", inputSchema: obj({ since_hours: int("Look-back window, default 24."), engine: { type: "string", enum: ["klein", "rules"], description: "klein (default) or the simpler rules version." } }) },
   { name: "run_watcher", description: "Check every app now (new commits, build pass/fail, live/preview link up/down) and post a report for anything that changed. Also runs on its own every 15 minutes.", inputSchema: obj({}) },
   { name: "watcher_reports", description: "Latest reports from the Watcher.", inputSchema: obj({ limit: int("Default 20.") }) },
   { name: "history", description: "Recent changes, newest first (the back-button log).", inputSchema: obj({ limit: int("Default 20.") }) },
@@ -226,6 +227,55 @@ async function buildRecap(sinceHours: number): Promise<string> {
   return [head, ...paras, tail.join(" ")].join("\n\n");
 }
 
+// ---------- Recap via Celestial's Klein tools (DISEMINER + Outline Paraphraser) ----------
+async function buildKleinRecap(sinceHours: number): Promise<string> {
+  const since = new Date(Date.now() - sinceHours * 3600_000).toISOString();
+  const [posts, mem, hist, appsR, openR] = await Promise.all([
+    db.from("studio_posts").select("*").gte("created_at", since).order("created_at"),
+    db.from("studio_memory").select("*").gte("created_at", since).order("created_at"),
+    db.from("studio_history").select("table_name,row_id,actor,after,created_at").gte("created_at", since).order("created_at"),
+    db.from("studio_apps").select("id,name,progress,status"),
+    db.from("studio_posts").select("id").eq("kind", "issue").eq("resolved", false),
+  ]);
+  const P = must(posts) as Json[], M = must(mem) as Json[], H = must(hist) as Json[], apps = must(appsR) as Json[], open = must(openR) as Json[];
+  const appName = (id: unknown) => String(apps.find((a) => a.id === id)?.name ?? id ?? "");
+  const clip = (t: unknown) => {
+    const x = String(t ?? "").replace(/\s+/g, " ").trim();
+    if (x.length <= 160) return x;
+    const cut = x.slice(0, 160);
+    return cut.slice(0, Math.max(cut.lastIndexOf(" "), 100)).replace(/[,;:.\s]+$/, "") + "…";
+  };
+  const t = (r: Json) => Date.parse(String(r.created_at));
+  const byId = new Map(P.map((p) => [p.id, p]));
+  const verb: Record<string, string> = { comment: "commented", issue: "flagged a problem", contribution: "reported doing", review: "reviewed", status: "noted" };
+  const events: HubEvent[] = [];
+  for (const p of P) {
+    const on = p.app_id ? ` ${p.kind === "issue" ? "with" : "on"} ${appName(p.app_id)}` : "";
+    const parent = p.reply_to ? byId.get(p.reply_to) : null;
+    const relation = parent
+      ? `answered ${parent.author === "Celestial" ? "you" : parent.author}${on}:`
+      : `${verb[String(p.kind)] ?? "posted"}${on}:`;
+    events.push({ who: String(p.author), relation, object: `"${clip(p.body)}"`, time: t(p), text: String(p.body) });
+  }
+  for (const m of M) events.push({ who: String(m.source), relation: "saved for everyone to remember:", object: `"${clip(m.body)}"`, time: t(m), text: String(m.body) });
+  for (const h of H) {
+    if (h.table_name === "studio_posts" || h.table_name === "studio_memory") continue;
+    const a = (h.after ?? {}) as Json;
+    if (h.table_name === "studio_apps") events.push({ who: String(h.actor), relation: "updated", object: `${a.name ?? h.row_id}${typeof a.progress === "number" ? ` to ${a.progress}%` : ""}${a.status ? ` (${a.status})` : ""}`, time: t(h) });
+    else if (h.table_name === "studio_goals") events.push({ who: String(h.actor), relation: a.done ? "finished the goal" : "set the goal", object: `"${clip(a.title)}"`, time: t(h) });
+  }
+  const span = sinceHours === 24 ? "In the last day" : sinceHours < 24 ? `In the last ${count(sinceHours, "hour")}` : `Over the last ${count(Math.round(sinceHours / 24), "day")}`;
+  const tail = `${apps.length ? `Where things stand: ${listJoin(apps.map((a) => `${a.name} at ${a.progress ?? 0}%${a.status ? ` (${a.status})` : ""}`))}. ` : ""}${open.length ? `There ${open.length === 1 ? "is" : "are"} ${count(open.length, "open issue")}.` : "There are no open issues."}`;
+  if (!events.length) return `${span}, nothing new happened in the studio.\n\n${tail}`;
+  const k = kleinRecap(events);
+  const who = k.participants.map((p) => (p.who === "Celestial" ? "you" : p.who === "Watcher" ? "the watcher" : p.who));
+  const parts = [`${span}, ${listJoin(who)} ${who.length === 1 ? "was" : "were"} active.`, ...k.participants.map((p) => p.text)];
+  if (k.agreements.length) parts.push("Where they line up: " + k.agreements.slice(0, 4).join(" "));
+  if (k.disagreements.length) parts.push("Where they conflict: " + k.disagreements.slice(0, 4).join(" "));
+  parts.push(tail);
+  return parts.join("\n\n");
+}
+
 async function logChange(table: string, rowId: string, before: unknown, after: unknown, actor: string) {
   await db.from("studio_history").insert({ table_name: table, row_id: rowId, before, after, actor });
 }
@@ -247,7 +297,7 @@ async function callTool(name: string, a: Json): Promise<unknown> {
         db.from("studio_posts").select("*").eq("kind", "issue").eq("resolved", false).order("created_at", { ascending: false }),
         db.from("studio_posts").select("*").order("created_at", { ascending: false }).limit(15),
       ]);
-      const recap = await buildRecap(24);
+      const recap = await buildKleinRecap(24);
       return { recap, watcher_reports: must(watcher), pinned_memory: must(pinned), recent_memory: must(recent), apps: must(apps), open_goals: must(goals), open_issues: must(issues), latest_posts: must(posts) };
     }
     case "remember": {
@@ -323,8 +373,10 @@ async function callTool(name: string, a: Json): Promise<unknown> {
     }
     case "summary":
       return await buildSummary(Number(a.since_hours ?? 24));
-    case "recap":
-      return { recap: await buildRecap(Number(a.since_hours ?? 24)) };
+    case "recap": {
+      const hours = Number(a.since_hours ?? 24);
+      return { recap: a.engine === "rules" ? await buildRecap(hours) : await buildKleinRecap(hours) };
+    }
     case "run_watcher": {
       const reports = await runWatcher();
       return reports.length ? reports : { message: "Checked everything. No changes since last check." };
