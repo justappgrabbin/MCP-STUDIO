@@ -1,0 +1,6 @@
+{
+  "name": "MCP Studio",
+  "description": "Adaptive multi-AI, MCP server, GitHub, and live deployment orchestration studio for Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

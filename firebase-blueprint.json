@@ -1,0 +1,299 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated studio operator profile and governance preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "syncIntervalSeconds": { "type": "integer" },
+        "requireApprovalForMerge": { "type": "boolean" },
+        "requireApprovalForShell": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "syncIntervalSeconds", "requireApprovalForMerge", "requireApprovalForShell", "createdAt", "updatedAt"]
+    },
+    "StudioProject": {
+      "title": "StudioProject",
+      "description": "Live connected application with GitHub repository, branch, deployment provider, and live preview URL.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "repoOwner": { "type": "string" },
+        "repoName": { "type": "string" },
+        "defaultBranch": { "type": "string" },
+        "activeBranch": { "type": "string" },
+        "liveUrl": { "type": "string" },
+        "previewUrl": { "type": "string" },
+        "deploymentProvider": { "type": "string", "enum": ["GITHUB_ACTIONS", "VERCEL", "NETLIFY", "CUSTOM"] },
+        "deploymentProjectId": { "type": "string" },
+        "lastSyncedSha": { "type": "string" },
+        "deployedSha": { "type": "string" },
+        "buildStatus": { "type": "string", "enum": ["IDLE", "QUEUED", "BUILDING", "SUCCESS", "FAILED", "UNKNOWN"] },
+        "mcpServerIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "repoOwner", "repoName", "defaultBranch", "activeBranch", "deploymentProvider", "buildStatus", "createdAt", "updatedAt"]
+    },
+    "StudioGoal": {
+      "title": "StudioGoal",
+      "description": "Overarching project goal with specifications, acceptance criteria, progress, blockers, and dependencies.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "specifications": { "type": "string" },
+        "acceptanceCriteria": { "type": "array" },
+        "status": { "type": "string", "enum": ["DRAFT", "ACTIVE", "BLOCKED", "IN_REVIEW", "COMPLETED", "REJECTED"] },
+        "progressPercent": { "type": "integer" },
+        "blockers": { "type": "array" },
+        "dependencies": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "title", "status", "progressPercent", "createdAt", "updatedAt"]
+    },
+    "StudioTask": {
+      "title": "StudioTask",
+      "description": "Goal-derived actionable task assigned dynamically to AI contributors based on performance.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "goalId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "acceptanceCriteria": { "type": "string" },
+        "assignedContributorId": { "type": "string" },
+        "assignedContributorName": { "type": "string" },
+        "assignmentRationale": { "type": "string" },
+        "collaboratorIds": { "type": "array" },
+        "dependsOnTaskIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["PENDING", "IN_PROGRESS", "NEEDS_REVIEW", "APPROVED", "REJECTED", "BLOCKED", "COMPLETED"] },
+        "evidenceSummary": { "type": "string" },
+        "qualityRating": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "goalId", "title", "status", "qualityRating", "createdAt", "updatedAt"]
+    },
+    "AiContributor": {
+      "title": "AiContributor",
+      "description": "Connected AI model, provider, or MCP agent whose capability profile evolves from actual outcomes.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "providerType": { "type": "string", "enum": ["FIREBASE_GEMINI", "OPENAI", "ANTHROPIC", "CUSTOM_OPENAI_COMPAT", "MCP_AGENT"] },
+        "modelId": { "type": "string" },
+        "endpointUrl": { "type": "string" },
+        "discoveredTools": { "type": "array" },
+        "tasksCompleted": { "type": "integer" },
+        "tasksSucceeded": { "type": "integer" },
+        "tasksFailed": { "type": "integer" },
+        "avgLatencyMs": { "type": "integer" },
+        "totalRatingPoints": { "type": "integer" },
+        "ratingCount": { "type": "integer" },
+        "emergentStrengths": { "type": "array" },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "providerType", "modelId", "tasksCompleted", "tasksSucceeded", "tasksFailed", "avgLatencyMs", "totalRatingPoints", "ratingCount", "enabled", "createdAt", "updatedAt"]
+    },
+    "McpServerConfig": {
+      "title": "McpServerConfig",
+      "description": "Registered MCP server endpoint with discovered tools, resources, prompts, and permissions.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "endpointUrl": { "type": "string" },
+        "transport": { "type": "string", "enum": ["STREAMABLE_HTTP", "HTTP_POST", "SSE"] },
+        "authHeaderName": { "type": "string" },
+        "requiresAuth": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["UNKNOWN", "ONLINE", "DEGRADED", "OFFLINE"] },
+        "protocolVersion": { "type": "string" },
+        "serverInfo": { "type": "string" },
+        "toolsJson": { "type": "string" },
+        "resourcesJson": { "type": "string" },
+        "promptsJson": { "type": "string" },
+        "permissionsJson": { "type": "string" },
+        "lastError": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "endpointUrl", "transport", "requiresAuth", "status", "createdAt", "updatedAt"]
+    },
+    "McpExecutionRecord": {
+      "title": "McpExecutionRecord",
+      "description": "Execution trace and request/response inspection record for an MCP tool invocation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "serverId": { "type": "string" },
+        "toolName": { "type": "string" },
+        "requestPayload": { "type": "string" },
+        "responsePayload": { "type": "string" },
+        "errorFlag": { "type": "boolean" },
+        "durationMs": { "type": "integer" },
+        "actorName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "serverId", "toolName", "errorFlag", "durationMs", "createdAt"]
+    },
+    "StudioChange": {
+      "title": "StudioChange",
+      "description": "Unified change inbox item representing AI patches, GitHub PRs, or external commits.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "goalId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "contributorId": { "type": "string" },
+        "contributorName": { "type": "string" },
+        "sourceType": { "type": "string", "enum": ["AI_PATCH", "GITHUB_PR", "EXTERNAL_COMMIT"] },
+        "branchName": { "type": "string" },
+        "baseBranch": { "type": "string" },
+        "commitSha": { "type": "string" },
+        "prNumber": { "type": "integer" },
+        "title": { "type": "string" },
+        "summary": { "type": "string" },
+        "targetFilePath": { "type": "string" },
+        "diffText": { "type": "string" },
+        "proposedContent": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "MERGED", "REJECTED", "REVERTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "sourceType", "title", "status", "createdAt", "updatedAt"]
+    },
+    "KnowledgeEntry": {
+      "title": "KnowledgeEntry",
+      "description": "Shared persistent project knowledge, architectural decisions, and accepted requirements.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "category": { "type": "string", "enum": ["GOAL_SPEC", "ARCHITECTURE_DECISION", "ACCEPTED_REQUIREMENT", "CAPABILITY", "KNOWN_PROBLEM", "TEST_RESULT", "DEPLOYMENT_NOTE"] },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "sourceRef": { "type": "string" },
+        "approvedRequirement": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "category", "title", "content", "approvedRequirement", "createdAt", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "AI chat conversation bound to a project and one or more contributors.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "title": { "type": "string" },
+        "collaborativeMode": { "type": "boolean" },
+        "selectedContributorIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "title", "collaborativeMode", "createdAt", "updatedAt"]
+    },
+    "ChatMessageRecord": {
+      "title": "ChatMessageRecord",
+      "description": "Individual message with contributor attribution, execution traces, and attachments.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "role": { "type": "string", "enum": ["USER", "ASSISTANT", "SYSTEM", "TOOL"] },
+        "contributorId": { "type": "string" },
+        "contributorName": { "type": "string" },
+        "content": { "type": "string" },
+        "executionTrace": { "type": "string" },
+        "attachmentNames": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sessionId", "role", "content", "createdAt"]
+    },
+    "ActivityEvent": {
+      "title": "ActivityEvent",
+      "description": "Auditable activity and coordination ledger entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "actorType": { "type": "string", "enum": ["USER", "AI_CONTRIBUTOR", "GITHUB_SYNC", "DEPLOYMENT", "MCP", "TERMINAL"] },
+        "actorId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "eventType": { "type": "string" },
+        "title": { "type": "string" },
+        "detail": { "type": "string" },
+        "evidence": { "type": "string" },
+        "requiresAttention": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "actorType", "actorName", "eventType", "title", "requiresAttention", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile and studio governance settings."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/StudioProject" },
+      "description": "Connected applications, repos, branches, and live URLs."
+    },
+    "/users/{userId}/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/StudioGoal" },
+      "description": "Project goals, specifications, and acceptance criteria."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/StudioTask" },
+      "description": "Goal-derived tasks and adaptive assignments."
+    },
+    "/users/{userId}/contributors/{contributorId}": {
+      "schema": { "$ref": "#/entities/AiContributor" },
+      "description": "Connected AI models, providers, and emergent performance profiles."
+    },
+    "/users/{userId}/mcpServers/{serverId}": {
+      "schema": { "$ref": "#/entities/McpServerConfig" },
+      "description": "Registered MCP servers and discovered capabilities."
+    },
+    "/users/{userId}/mcpServers/{serverId}/executions/{executionId}": {
+      "schema": { "$ref": "#/entities/McpExecutionRecord" },
+      "description": "MCP tool execution logs and error records."
+    },
+    "/users/{userId}/changes/{changeId}": {
+      "schema": { "$ref": "#/entities/StudioChange" },
+      "description": "Unified change inbox for diffs, PRs, and external commits."
+    },
+    "/users/{userId}/knowledge/{entryId}": {
+      "schema": { "$ref": "#/entities/KnowledgeEntry" },
+      "description": "Shared project intelligence and approved requirements."
+    },
+    "/users/{userId}/chatSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "AI chat threads."
+    },
+    "/users/{userId}/chatSessions/{sessionId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessageRecord" },
+      "description": "AI chat messages and execution traces."
+    },
+    "/users/{userId}/activity/{eventId}": {
+      "schema": { "$ref": "#/entities/ActivityEvent" },
+      "description": "Auditable studio coordination and sync activity log."
+    }
+  }
+}

@@ -1,0 +1,472 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isStringList(val, maxItems, maxItemLen) {
+      return val is list &&
+             val.size() <= maxItems &&
+             (val.size() == 0 || (val[0] is string && val[0].size() <= maxItemLen));
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+             data.syncIntervalSeconds is int && data.syncIntervalSeconds >= 15 && data.syncIntervalSeconds <= 3600 &&
+             data.requireApprovalForMerge is bool &&
+             data.requireApprovalForShell is bool;
+    }
+
+    function isValidProject(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 2000)) &&
+             data.repoOwner is string && data.repoOwner.size() <= 100 &&
+             data.repoName is string && data.repoName.size() <= 120 &&
+             data.defaultBranch is string && data.defaultBranch.size() <= 100 &&
+             data.activeBranch is string && data.activeBranch.size() <= 100 &&
+             (!('liveUrl' in data) || (data.liveUrl is string && data.liveUrl.size() <= 500)) &&
+             (!('previewUrl' in data) || (data.previewUrl is string && data.previewUrl.size() <= 500)) &&
+             data.deploymentProvider in ['GITHUB_ACTIONS', 'VERCEL', 'NETLIFY', 'CUSTOM'] &&
+             (!('deploymentProjectId' in data) || (data.deploymentProjectId is string && data.deploymentProjectId.size() <= 200)) &&
+             (!('lastSyncedSha' in data) || (data.lastSyncedSha is string && data.lastSyncedSha.size() <= 80)) &&
+             (!('deployedSha' in data) || (data.deployedSha is string && data.deployedSha.size() <= 80)) &&
+             data.buildStatus in ['IDLE', 'QUEUED', 'BUILDING', 'SUCCESS', 'FAILED', 'UNKNOWN'] &&
+             (!('mcpServerIds' in data) || isStringList(data.mcpServerIds, 20, 128));
+    }
+
+    function isValidGoal(data, userId) {
+      return data.userId == userId &&
+             isValidId(data.projectId) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 4000)) &&
+             (!('specifications' in data) || (data.specifications is string && data.specifications.size() <= 12000)) &&
+             (!('acceptanceCriteria' in data) || isStringList(data.acceptanceCriteria, 20, 400)) &&
+             data.status in ['DRAFT', 'ACTIVE', 'BLOCKED', 'IN_REVIEW', 'COMPLETED', 'REJECTED'] &&
+             data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100 &&
+             (!('blockers' in data) || isStringList(data.blockers, 15, 300)) &&
+             (!('dependencies' in data) || isStringList(data.dependencies, 15, 300));
+    }
+
+    function isValidTask(data, userId) {
+      return data.userId == userId &&
+             isValidId(data.projectId) &&
+             isValidId(data.goalId) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 4000)) &&
+             (!('acceptanceCriteria' in data) || (data.acceptanceCriteria is string && data.acceptanceCriteria.size() <= 2000)) &&
+             (!('assignedContributorId' in data) || (data.assignedContributorId is string && data.assignedContributorId.size() <= 128)) &&
+             (!('assignedContributorName' in data) || (data.assignedContributorName is string && data.assignedContributorName.size() <= 120)) &&
+             (!('assignmentRationale' in data) || (data.assignmentRationale is string && data.assignmentRationale.size() <= 1000)) &&
+             (!('collaboratorIds' in data) || isStringList(data.collaboratorIds, 5, 128)) &&
+             (!('dependsOnTaskIds' in data) || isStringList(data.dependsOnTaskIds, 10, 128)) &&
+             data.status in ['PENDING', 'IN_PROGRESS', 'NEEDS_REVIEW', 'APPROVED', 'REJECTED', 'BLOCKED', 'COMPLETED'] &&
+             (!('evidenceSummary' in data) || (data.evidenceSummary is string && data.evidenceSummary.size() <= 4000)) &&
+             data.qualityRating is int && data.qualityRating >= 0 && data.qualityRating <= 5;
+    }
+
+    function isValidContributor(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.providerType in ['FIREBASE_GEMINI', 'OPENAI', 'ANTHROPIC', 'CUSTOM_OPENAI_COMPAT', 'MCP_AGENT'] &&
+             data.modelId is string && data.modelId.size() <= 120 &&
+             (!('endpointUrl' in data) || (data.endpointUrl is string && data.endpointUrl.size() <= 500)) &&
+             (!('discoveredTools' in data) || isStringList(data.discoveredTools, 30, 120)) &&
+             data.tasksCompleted is int && data.tasksCompleted >= 0 && data.tasksCompleted <= 1000000 &&
+             data.tasksSucceeded is int && data.tasksSucceeded >= 0 && data.tasksSucceeded <= 1000000 &&
+             data.tasksFailed is int && data.tasksFailed >= 0 && data.tasksFailed <= 1000000 &&
+             data.avgLatencyMs is int && data.avgLatencyMs >= 0 && data.avgLatencyMs <= 600000 &&
+             data.totalRatingPoints is int && data.totalRatingPoints >= 0 && data.totalRatingPoints <= 1000000 &&
+             data.ratingCount is int && data.ratingCount >= 0 && data.ratingCount <= 1000000 &&
+             (!('emergentStrengths' in data) || isStringList(data.emergentStrengths, 10, 100)) &&
+             data.enabled is bool;
+    }
+
+    function isValidMcpServer(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.endpointUrl is string && data.endpointUrl.size() >= 1 && data.endpointUrl.size() <= 500 &&
+             data.transport in ['STREAMABLE_HTTP', 'HTTP_POST', 'SSE'] &&
+             (!('authHeaderName' in data) || (data.authHeaderName is string && data.authHeaderName.size() <= 80)) &&
+             data.requiresAuth is bool &&
+             data.status in ['UNKNOWN', 'ONLINE', 'DEGRADED', 'OFFLINE'] &&
+             (!('protocolVersion' in data) || (data.protocolVersion is string && data.protocolVersion.size() <= 60)) &&
+             (!('serverInfo' in data) || (data.serverInfo is string && data.serverInfo.size() <= 300)) &&
+             (!('toolsJson' in data) || (data.toolsJson is string && data.toolsJson.size() <= 64000)) &&
+             (!('resourcesJson' in data) || (data.resourcesJson is string && data.resourcesJson.size() <= 32000)) &&
+             (!('promptsJson' in data) || (data.promptsJson is string && data.promptsJson.size() <= 32000)) &&
+             (!('permissionsJson' in data) || (data.permissionsJson is string && data.permissionsJson.size() <= 16000)) &&
+             (!('lastError' in data) || (data.lastError is string && data.lastError.size() <= 1000));
+    }
+
+    function isValidMcpExecution(data, userId, serverId) {
+      return data.userId == userId &&
+             data.serverId == serverId &&
+             data.toolName is string && data.toolName.size() >= 1 && data.toolName.size() <= 120 &&
+             (!('requestPayload' in data) || (data.requestPayload is string && data.requestPayload.size() <= 16000)) &&
+             (!('responsePayload' in data) || (data.responsePayload is string && data.responsePayload.size() <= 32000)) &&
+             data.errorFlag is bool &&
+             data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 600000 &&
+             (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 100));
+    }
+
+    function isValidChange(data, userId) {
+      return data.userId == userId &&
+             isValidId(data.projectId) &&
+             (!('goalId' in data) || (data.goalId is string && data.goalId.size() <= 128)) &&
+             (!('taskId' in data) || (data.taskId is string && data.taskId.size() <= 128)) &&
+             (!('contributorId' in data) || (data.contributorId is string && data.contributorId.size() <= 128)) &&
+             (!('contributorName' in data) || (data.contributorName is string && data.contributorName.size() <= 100)) &&
+             data.sourceType in ['AI_PATCH', 'GITHUB_PR', 'EXTERNAL_COMMIT'] &&
+             (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 120)) &&
+             (!('baseBranch' in data) || (data.baseBranch is string && data.baseBranch.size() <= 120)) &&
+             (!('commitSha' in data) || (data.commitSha is string && data.commitSha.size() <= 80)) &&
+             (!('prNumber' in data) || (data.prNumber is int && data.prNumber >= 0 && data.prNumber <= 10000000)) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             (!('summary' in data) || (data.summary is string && data.summary.size() <= 4000)) &&
+             (!('targetFilePath' in data) || (data.targetFilePath is string && data.targetFilePath.size() <= 400)) &&
+             (!('diffText' in data) || (data.diffText is string && data.diffText.size() <= 40000)) &&
+             (!('proposedContent' in data) || (data.proposedContent is string && data.proposedContent.size() <= 60000)) &&
+             data.status in ['PENDING', 'APPROVED', 'MERGED', 'REJECTED', 'REVERTED'];
+    }
+
+    function isValidKnowledge(data, userId) {
+      return data.userId == userId &&
+             isValidId(data.projectId) &&
+             data.category in ['GOAL_SPEC', 'ARCHITECTURE_DECISION', 'ACCEPTED_REQUIREMENT', 'CAPABILITY', 'KNOWN_PROBLEM', 'TEST_RESULT', 'DEPLOYMENT_NOTE'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.content is string && data.content.size() <= 16000 &&
+             (!('sourceRef' in data) || (data.sourceRef is string && data.sourceRef.size() <= 300)) &&
+             data.approvedRequirement is bool;
+    }
+
+    function isValidChatSession(data, userId) {
+      return data.userId == userId &&
+             isValidId(data.projectId) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+             data.collaborativeMode is bool &&
+             (!('selectedContributorIds' in data) || isStringList(data.selectedContributorIds, 5, 128));
+    }
+
+    function isValidChatMessage(data, userId, sessionId) {
+      return data.userId == userId &&
+             data.sessionId == sessionId &&
+             data.role in ['USER', 'ASSISTANT', 'SYSTEM', 'TOOL'] &&
+             (!('contributorId' in data) || (data.contributorId is string && data.contributorId.size() <= 128)) &&
+             (!('contributorName' in data) || (data.contributorName is string && data.contributorName.size() <= 100)) &&
+             data.content is string && data.content.size() <= 32000 &&
+             (!('executionTrace' in data) || (data.executionTrace is string && data.executionTrace.size() <= 16000)) &&
+             (!('attachmentNames' in data) || isStringList(data.attachmentNames, 10, 200));
+    }
+
+    function isValidActivity(data, userId) {
+      return data.userId == userId &&
+             isValidId(data.projectId) &&
+             data.actorType in ['USER', 'AI_CONTRIBUTOR', 'GITHUB_SYNC', 'DEPLOYMENT', 'MCP', 'TERMINAL'] &&
+             (!('actorId' in data) || (data.actorId is string && data.actorId.size() <= 128)) &&
+             data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100 &&
+             data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 80 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             (!('detail' in data) || (data.detail is string && data.detail.size() <= 4000)) &&
+             (!('evidence' in data) || (data.evidence is string && data.evidence.size() <= 8000)) &&
+             data.requiresAttention is bool;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'syncIntervalSeconds', 'requireApprovalForMerge', 'requireApprovalForShell', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'syncIntervalSeconds', 'requireApprovalForMerge', 'requireApprovalForShell', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'syncIntervalSeconds', 'requireApprovalForMerge', 'requireApprovalForShell', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(projectId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'repoOwner', 'repoName', 'defaultBranch', 'activeBranch', 'deploymentProvider', 'buildStatus', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'description', 'repoOwner', 'repoName', 'defaultBranch', 'activeBranch', 'liveUrl', 'previewUrl', 'deploymentProvider', 'deploymentProjectId', 'lastSyncedSha', 'deployedSha', 'buildStatus', 'mcpServerIds', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidProject(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(projectId) &&
+                         isValidProject(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'repoOwner', 'repoName', 'defaultBranch', 'activeBranch', 'liveUrl', 'previewUrl', 'deploymentProvider', 'deploymentProjectId', 'lastSyncedSha', 'deployedSha', 'buildStatus', 'mcpServerIds', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(projectId);
+      }
+
+      match /goals/{goalId} {
+        allow get: if isOwner(userId) && isValidId(goalId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(goalId) &&
+                         incoming().keys().hasAll(['userId', 'projectId', 'title', 'status', 'progressPercent', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'projectId', 'title', 'description', 'specifications', 'acceptanceCriteria', 'status', 'progressPercent', 'blockers', 'dependencies', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidGoal(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(goalId) &&
+                         isValidGoal(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().projectId == existing().projectId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'specifications', 'acceptanceCriteria', 'status', 'progressPercent', 'blockers', 'dependencies', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(goalId);
+      }
+
+      match /tasks/{taskId} {
+        allow get: if isOwner(userId) && isValidId(taskId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(taskId) &&
+                         incoming().keys().hasAll(['userId', 'projectId', 'goalId', 'title', 'status', 'qualityRating', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'projectId', 'goalId', 'title', 'description', 'acceptanceCriteria', 'assignedContributorId', 'assignedContributorName', 'assignmentRationale', 'collaboratorIds', 'dependsOnTaskIds', 'status', 'evidenceSummary', 'qualityRating', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidTask(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(taskId) &&
+                         isValidTask(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().projectId == existing().projectId &&
+                         incoming().goalId == existing().goalId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'acceptanceCriteria', 'assignedContributorId', 'assignedContributorName', 'assignmentRationale', 'collaboratorIds', 'dependsOnTaskIds', 'status', 'evidenceSummary', 'qualityRating', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(taskId);
+      }
+
+      match /contributors/{contributorId} {
+        allow get: if isOwner(userId) && isValidId(contributorId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(contributorId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'providerType', 'modelId', 'tasksCompleted', 'tasksSucceeded', 'tasksFailed', 'avgLatencyMs', 'totalRatingPoints', 'ratingCount', 'enabled', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'providerType', 'modelId', 'endpointUrl', 'discoveredTools', 'tasksCompleted', 'tasksSucceeded', 'tasksFailed', 'avgLatencyMs', 'totalRatingPoints', 'ratingCount', 'emergentStrengths', 'enabled', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidContributor(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(contributorId) &&
+                         isValidContributor(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'providerType', 'modelId', 'endpointUrl', 'discoveredTools', 'tasksCompleted', 'tasksSucceeded', 'tasksFailed', 'avgLatencyMs', 'totalRatingPoints', 'ratingCount', 'emergentStrengths', 'enabled', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(contributorId);
+      }
+
+      match /mcpServers/{serverId} {
+        allow get: if isOwner(userId) && isValidId(serverId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(serverId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'endpointUrl', 'transport', 'requiresAuth', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'endpointUrl', 'transport', 'authHeaderName', 'requiresAuth', 'status', 'protocolVersion', 'serverInfo', 'toolsJson', 'resourcesJson', 'promptsJson', 'permissionsJson', 'lastError', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidMcpServer(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(serverId) &&
+                         isValidMcpServer(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'endpointUrl', 'transport', 'authHeaderName', 'requiresAuth', 'status', 'protocolVersion', 'serverInfo', 'toolsJson', 'resourcesJson', 'promptsJson', 'permissionsJson', 'lastError', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(serverId);
+
+        match /executions/{executionId} {
+          allow get: if isOwner(userId) && isValidId(serverId) && isValidId(executionId);
+          allow list: if isOwner(userId) && isValidId(serverId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(serverId) &&
+                           isValidId(executionId) &&
+                           incoming().keys().hasAll(['userId', 'serverId', 'toolName', 'errorFlag', 'durationMs', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'serverId', 'toolName', 'requestPayload', 'responsePayload', 'errorFlag', 'durationMs', 'actorName', 'createdAt']) &&
+                           isValidTimestamp(incoming().createdAt) &&
+                           isValidMcpExecution(incoming(), userId, serverId);
+
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(serverId) && isValidId(executionId);
+        }
+      }
+
+      match /changes/{changeId} {
+        allow get: if isOwner(userId) && isValidId(changeId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(changeId) &&
+                         incoming().keys().hasAll(['userId', 'projectId', 'sourceType', 'title', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'projectId', 'goalId', 'taskId', 'contributorId', 'contributorName', 'sourceType', 'branchName', 'baseBranch', 'commitSha', 'prNumber', 'title', 'summary', 'targetFilePath', 'diffText', 'proposedContent', 'status', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidChange(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(changeId) &&
+                         isValidChange(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().projectId == existing().projectId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['branchName', 'baseBranch', 'commitSha', 'prNumber', 'title', 'summary', 'targetFilePath', 'diffText', 'proposedContent', 'status', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(changeId);
+      }
+
+      match /knowledge/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(entryId) &&
+                         incoming().keys().hasAll(['userId', 'projectId', 'category', 'title', 'content', 'approvedRequirement', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'projectId', 'category', 'title', 'content', 'sourceRef', 'approvedRequirement', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidKnowledge(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(entryId) &&
+                         isValidKnowledge(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().projectId == existing().projectId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['category', 'title', 'content', 'sourceRef', 'approvedRequirement', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(entryId);
+      }
+
+      match /chatSessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         incoming().keys().hasAll(['userId', 'projectId', 'title', 'collaborativeMode', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'projectId', 'title', 'collaborativeMode', 'selectedContributorIds', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidChatSession(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         isValidChatSession(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().projectId == existing().projectId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'collaborativeMode', 'selectedContributorIds', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(sessionId);
+
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(sessionId) && isValidId(messageId);
+          allow list: if isOwner(userId) && isValidId(sessionId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(sessionId) &&
+                           isValidId(messageId) &&
+                           incoming().keys().hasAll(['userId', 'sessionId', 'role', 'content', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'sessionId', 'role', 'contributorId', 'contributorName', 'content', 'executionTrace', 'attachmentNames', 'createdAt']) &&
+                           isValidTimestamp(incoming().createdAt) &&
+                           isValidChatMessage(incoming(), userId, sessionId);
+
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(sessionId) && isValidId(messageId);
+        }
+      }
+
+      match /activity/{eventId} {
+        allow get: if isOwner(userId) && isValidId(eventId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(eventId) &&
+                         incoming().keys().hasAll(['userId', 'projectId', 'actorType', 'actorName', 'eventType', 'title', 'requiresAttention', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'projectId', 'actorType', 'actorId', 'actorName', 'eventType', 'title', 'detail', 'evidence', 'requiresAttention', 'createdAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidActivity(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(eventId) &&
+                         isValidActivity(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().projectId == existing().projectId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['requiresAttention']);
+
+        allow delete: if isOwner(userId) && isValidId(eventId);
+      }
+    }
+  }
+}
