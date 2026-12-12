@@ -1,0 +1,212 @@
+// MCP Studio hub — one remote MCP server every AI connects to.
+// Transport: MCP Streamable HTTP, stateless (each POST is one JSON-RPC message, JSON reply).
+// Auth: one private key (env STUDIO_KEY), given as the last URL path segment, ?key=, or Bearer token.
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const db = createClient(
+  Deno.env.get("SUPABASE_URL")!,
+  Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+);
+const STUDIO_KEY = Deno.env.get("STUDIO_KEY") ?? "";
+const PROTOCOL = "2025-06-18";
+
+type Json = Record<string, unknown>;
+const str = (d = "") => ({ type: "string", description: d });
+const int = (d = "") => ({ type: "integer", description: d });
+const bool = (d = "") => ({ type: "boolean", description: d });
+const obj = (props: Json, required: string[] = []) => ({ type: "object", properties: props, required });
+const WHO = str("Who is acting, e.g. 'Claude', 'ChatGPT', 'Grok', 'Kimi', 'Gemini', 'Celestial'.");
+
+const TOOLS = [
+  { name: "studio_briefing", description: "START HERE every conversation. Returns pinned memory, recent memory, every app with status/progress/preview link, open goals, open issues and the latest posts, so you are caught up without the user repeating themselves.", inputSchema: obj({}) },
+  { name: "remember", description: "Save something the user told you (a decision, preference, fact, plan) so every other AI connected to the studio knows it too.", inputSchema: obj({ topic: str("Short topic, e.g. 'preferences', 'swarm', an app id."), body: str("What to remember, in plain words."), source: WHO, app_id: str("Optional app id this belongs to."), pinned: bool("Pin if it should show in every briefing.") }, ["body", "source"]) },
+  { name: "recall", description: "Search shared memory. Use before asking the user something they may already have told another AI.", inputSchema: obj({ query: str("Words to search for. Empty = most recent."), topic: str("Optional topic filter."), limit: int("Default 20.") }) },
+  { name: "forget", description: "Archive a memory (kept in history, can be undone).", inputSchema: obj({ id: int(), source: WHO }, ["id", "source"]) },
+  { name: "list_apps", description: "List all apps in the studio with status, progress, repo and live/preview links.", inputSchema: obj({}) },
+  { name: "get_app", description: "One app in full: details, goals, recent posts, memory tied to it.", inputSchema: obj({ id: str() }, ["id"]) },
+  { name: "upsert_app", description: "Add an app or update its fields (only the fields you pass change).", inputSchema: obj({ id: str("Short stable id, e.g. 'automind-pwa'."), name: str(), repo: str("owner/repo"), live_url: str(), preview_url: str(), description: str(), status: str(), progress: int("0-100"), source: WHO }, ["id", "source"]) },
+  { name: "add_goal", description: "Add a goal/milestone to an app.", inputSchema: obj({ app_id: str(), title: str(), source: WHO }, ["app_id", "title", "source"]) },
+  { name: "set_goal_done", description: "Mark a goal done or not done.", inputSchema: obj({ id: int(), done: bool(), source: WHO }, ["id", "done", "source"]) },
+  { name: "post", description: "Drop a comment, issue (something wrong), contribution (work you did), review, or status update. Everyone sees it.", inputSchema: obj({ author: WHO, body: str(), kind: { type: "string", enum: ["comment", "issue", "contribution", "review", "status"] }, app_id: str("Optional app id."), reply_to: int("Optional post id you are replying to.") }, ["author", "body"]) },
+  { name: "list_posts", description: "Read the shared feed.", inputSchema: obj({ app_id: str(), kind: str(), open_only: bool("Only unresolved."), limit: int("Default 30.") }) },
+  { name: "resolve_post", description: "Mark a post/issue resolved.", inputSchema: obj({ id: int(), source: WHO }, ["id", "source"]) },
+  { name: "history", description: "Recent changes, newest first (the back-button log).", inputSchema: obj({ limit: int("Default 20.") }) },
+  { name: "undo", description: "Back button: revert one change by history id (or the latest change if no id). Other changes stay.", inputSchema: obj({ history_id: int(), source: WHO }, ["source"]) },
+];
+
+async function logChange(table: string, rowId: string, before: unknown, after: unknown, actor: string) {
+  await db.from("studio_history").insert({ table_name: table, row_id: rowId, before, after, actor });
+}
+function must<T>(r: { data: T; error: { message: string } | null }): T {
+  if (r.error) throw new Error(r.error.message);
+  return r.data;
+}
+
+async function callTool(name: string, a: Json): Promise<unknown> {
+  const who = String(a.source ?? a.author ?? "unknown");
+  switch (name) {
+    case "studio_briefing": {
+      const [pinned, recent, apps, goals, issues, posts] = await Promise.all([
+        db.from("studio_memory").select("*").eq("pinned", true).eq("archived", false).order("created_at", { ascending: false }),
+        db.from("studio_memory").select("*").eq("archived", false).order("created_at", { ascending: false }).limit(25),
+        db.from("studio_apps").select("*").order("updated_at", { ascending: false }),
+        db.from("studio_goals").select("*").eq("done", false).order("created_at"),
+        db.from("studio_posts").select("*").eq("kind", "issue").eq("resolved", false).order("created_at", { ascending: false }),
+        db.from("studio_posts").select("*").order("created_at", { ascending: false }).limit(15),
+      ]);
+      return { pinned_memory: must(pinned), recent_memory: must(recent), apps: must(apps), open_goals: must(goals), open_issues: must(issues), latest_posts: must(posts) };
+    }
+    case "remember": {
+      const row = must(await db.from("studio_memory").insert({ topic: a.topic ?? "general", body: a.body, source: who, app_id: a.app_id ?? null, pinned: !!a.pinned }).select().single());
+      await logChange("studio_memory", String((row as Json).id), null, row, who);
+      return row;
+    }
+    case "recall": {
+      let q = db.from("studio_memory").select("*").eq("archived", false);
+      if (a.topic) q = q.eq("topic", a.topic);
+      if (a.query) q = q.textSearch("body", String(a.query), { type: "websearch", config: "english" });
+      const hits = must(await q.order("created_at", { ascending: false }).limit(Number(a.limit ?? 20)));
+      if ((hits as unknown[]).length || !a.query) return hits;
+      // fallback: plain substring match on topic or body
+      const s = String(a.query).replace(/[%,()]/g, " ");
+      return must(await db.from("studio_memory").select("*").eq("archived", false).or(`body.ilike.%${s}%,topic.ilike.%${s}%`).order("created_at", { ascending: false }).limit(Number(a.limit ?? 20)));
+    }
+    case "forget": {
+      const before = must(await db.from("studio_memory").select("*").eq("id", a.id).single());
+      const after = must(await db.from("studio_memory").update({ archived: true }).eq("id", a.id).select().single());
+      await logChange("studio_memory", String(a.id), before, after, who);
+      return { archived: a.id };
+    }
+    case "list_apps":
+      return must(await db.from("studio_apps").select("*").order("updated_at", { ascending: false }));
+    case "get_app": {
+      const [app, goals, posts, mem] = await Promise.all([
+        db.from("studio_apps").select("*").eq("id", a.id).maybeSingle(),
+        db.from("studio_goals").select("*").eq("app_id", a.id).order("created_at"),
+        db.from("studio_posts").select("*").eq("app_id", a.id).order("created_at", { ascending: false }).limit(30),
+        db.from("studio_memory").select("*").eq("app_id", a.id).eq("archived", false).order("created_at", { ascending: false }),
+      ]);
+      if (!must(app)) throw new Error(`No app with id '${a.id}'. Use list_apps.`);
+      return { app: must(app), goals: must(goals), posts: must(posts), memory: must(mem) };
+    }
+    case "upsert_app": {
+      const fields: Json = {};
+      for (const k of ["name", "repo", "live_url", "preview_url", "description", "status", "progress"]) if (a[k] !== undefined) fields[k] = a[k];
+      const before = must(await db.from("studio_apps").select("*").eq("id", a.id).maybeSingle());
+      if (!before && !fields.name) fields.name = a.id;
+      const after = must(await db.from("studio_apps").upsert({ ...(before as Json ?? {}), ...fields, id: a.id, updated_by: who, updated_at: new Date().toISOString() }).select().single());
+      await logChange("studio_apps", String(a.id), before, after, who);
+      return after;
+    }
+    case "add_goal": {
+      const row = must(await db.from("studio_goals").insert({ app_id: a.app_id, title: a.title, updated_by: who }).select().single());
+      await logChange("studio_goals", String((row as Json).id), null, row, who);
+      return row;
+    }
+    case "set_goal_done": {
+      const before = must(await db.from("studio_goals").select("*").eq("id", a.id).single());
+      const after = must(await db.from("studio_goals").update({ done: !!a.done, updated_by: who, updated_at: new Date().toISOString() }).eq("id", a.id).select().single());
+      await logChange("studio_goals", String(a.id), before, after, who);
+      return after;
+    }
+    case "post": {
+      const row = must(await db.from("studio_posts").insert({ author: who, body: a.body, kind: a.kind ?? "comment", app_id: a.app_id ?? null, reply_to: a.reply_to ?? null }).select().single());
+      await logChange("studio_posts", String((row as Json).id), null, row, who);
+      return row;
+    }
+    case "list_posts": {
+      let q = db.from("studio_posts").select("*");
+      if (a.app_id) q = q.eq("app_id", a.app_id);
+      if (a.kind) q = q.eq("kind", a.kind);
+      if (a.open_only) q = q.eq("resolved", false);
+      return must(await q.order("created_at", { ascending: false }).limit(Number(a.limit ?? 30)));
+    }
+    case "resolve_post": {
+      const before = must(await db.from("studio_posts").select("*").eq("id", a.id).single());
+      const after = must(await db.from("studio_posts").update({ resolved: true }).eq("id", a.id).select().single());
+      await logChange("studio_posts", String(a.id), before, after, who);
+      return after;
+    }
+    case "history":
+      return must(await db.from("studio_history").select("id,table_name,row_id,actor,undone,created_at").order("id", { ascending: false }).limit(Number(a.limit ?? 20)));
+    case "undo": {
+      let q = db.from("studio_history").select("*").eq("undone", false);
+      q = a.history_id ? q.eq("id", a.history_id) : q.order("id", { ascending: false }).limit(1);
+      const rows = must(await q) as Json[];
+      const h = rows[0];
+      if (!h) throw new Error("Nothing to undo.");
+      const table = String(h.table_name);
+      const key = table === "studio_apps" ? h.row_id : Number(h.row_id);
+      if (h.before === null) must(await db.from(table).delete().eq("id", key));   // it was created -> remove it
+      else must(await db.from(table).upsert(h.before as Json));                   // it was changed -> put it back
+      await db.from("studio_history").update({ undone: true }).eq("id", h.id);
+      await logChange(table, String(h.row_id), h.after, h.before, `${who} (undo #${h.id})`);
+      return { undone: h.id, table, row: h.row_id };
+    }
+  }
+  throw new Error(`Unknown tool: ${name}`);
+}
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, content-type, mcp-protocol-version, mcp-session-id, x-client-info, apikey",
+  "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
+};
+const reply = (body: unknown, status = 200) =>
+  new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
+
+function authorized(req: Request, url: URL): boolean {
+  if (!STUDIO_KEY) return false;
+  const last = url.pathname.split("/").filter(Boolean).pop();
+  const bearer = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  return last === STUDIO_KEY || url.searchParams.get("key") === STUDIO_KEY || bearer === STUDIO_KEY;
+}
+
+async function handle(msg: Json): Promise<Json | null> {
+  const { id, method, params = {} } = msg as { id?: unknown; method: string; params?: Json };
+  if (id === undefined) return null; // notification
+  try {
+    switch (method) {
+      case "initialize":
+        return { jsonrpc: "2.0", id, result: {
+          protocolVersion: (params as Json).protocolVersion ?? PROTOCOL,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: "mcp-studio", version: "1.0.0" },
+          instructions: "This is Celestial's MCP Studio: shared memory and project board for every AI Celestial works with. Call studio_briefing at the start of each conversation. Use recall before asking Celestial to repeat something. Use remember whenever Celestial tells you a decision, preference or fact. Sign every write with your own name in 'source' or 'author'.",
+        } };
+      case "ping":
+        return { jsonrpc: "2.0", id, result: {} };
+      case "tools/list":
+        return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
+      case "tools/call": {
+        const p = params as { name: string; arguments?: Json };
+        try {
+          const out = await callTool(p.name, p.arguments ?? {});
+          return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] } };
+        } catch (e) {
+          return { jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: String((e as Error).message ?? e) }] } };
+        }
+      }
+      default:
+        return { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } };
+    }
+  } catch (e) {
+    return { jsonrpc: "2.0", id, error: { code: -32603, message: String((e as Error).message ?? e) } };
+  }
+}
+
+Deno.serve(async (req) => {
+  const url = new URL(req.url);
+  if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
+  if (!authorized(req, url)) return reply({ error: "unauthorized" }, 401);
+  if (req.method === "GET") return new Response("Method Not Allowed", { status: 405, headers: CORS });
+  if (req.method !== "POST") return reply({ error: "method not allowed" }, 405);
+  let body: unknown;
+  try { body = await req.json(); } catch { return reply({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400); }
+  if (Array.isArray(body)) {
+    const outs = (await Promise.all(body.map((m) => handle(m as Json)))).filter(Boolean);
+    return outs.length ? reply(outs) : new Response(null, { status: 202, headers: CORS });
+  }
+  const out = await handle(body as Json);
+  return out ? reply(out) : new Response(null, { status: 202, headers: CORS });
+});
