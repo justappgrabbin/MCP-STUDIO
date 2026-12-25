@@ -94,6 +94,16 @@ class CredentialVault(context: Context) {
         prefs.edit().remove("${uid}_$keyName").apply()
     }
 
+    fun getOrCreateStudioServerToken(uid: String, rotate: Boolean = false): String {
+        val existing = if (rotate) "" else getSecret(uid, KEY_STUDIO_MCP_SERVER_TOKEN)
+        if (existing.isNotBlank()) return existing
+        val bytes = ByteArray(24)
+        java.security.SecureRandom().nextBytes(bytes)
+        val generated = "mcps_" + Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        putSecret(uid, KEY_STUDIO_MCP_SERVER_TOKEN, generated)
+        return generated
+    }
+
     companion object {
         private const val TAG = "CredentialVault"
         private const val PREFS_NAME = "mcp_studio_encrypted_vault"
@@ -107,7 +117,11 @@ class CredentialVault(context: Context) {
         const val KEY_OPENAI_KEY = "openai_api_key"
         const val KEY_ANTHROPIC_KEY = "anthropic_api_key"
         const val KEY_CUSTOM_AI_KEY = "custom_ai_api_key"
-        const val KEY_HUB_URL = "studio_hub_url"
+        const val KEY_STUDIO_MCP_SERVER_TOKEN = "studio_mcp_server_token"
+        const val KEY_LINUX_CONTAINER_URL = "linux_container_url"
+        const val KEY_LINUX_CONTAINER_TOKEN = "linux_container_token"
+        const val KEY_GOOGLE_DRIVE_TOKEN = "google_drive_access_token"
+        const val KEY_GOOGLE_DRIVE_EMAIL = "google_drive_account_email"
 
         fun mcpTokenKey(serverId: String): String = "mcp_token_$serverId"
         fun contributorKey(contributorId: String): String = "contrib_key_$contributorId"

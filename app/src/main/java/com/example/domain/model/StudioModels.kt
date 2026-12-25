@@ -38,6 +38,12 @@ data class UserProfile(
     val syncIntervalSeconds: Long = 60L,
     val requireApprovalForMerge: Boolean = true,
     val requireApprovalForShell: Boolean = true,
+    val autoSyncEnabled: Boolean = true,
+    val autoAdvanceTasksEnabled: Boolean = false,
+    val maxAutoTasksPerCycle: Long = 2L,
+    val backgroundPaused: Boolean = false,
+    val lastBackgroundLeaseAtMs: Long = 0L,
+    val activeLeaseWorkerId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -101,6 +107,9 @@ data class StudioTask(
     val status: String = "PENDING",
     val evidenceSummary: String = "",
     val qualityRating: Long = 0L,
+    val lastFailureCause: String = "", // NONE, CONTRIBUTOR_LIMITATION, MISSING_CREDENTIALS, UNAVAILABLE_TOOL, INADEQUATE_CONTEXT, ENVIRONMENT_FAILURE
+    val verificationStatus: String = "UNVERIFIED", // UNVERIFIED, PASSED, FAILED
+    val estimatedTokens: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -113,8 +122,10 @@ data class AiContributor(
     val name: String = "",
     val providerType: String = "FIREBASE_GEMINI",
     val modelId: String = "",
+    val modelVersion: String = "",
     val endpointUrl: String = "",
     val discoveredTools: List<String> = emptyList(),
+    val supportedModalities: List<String> = listOf("text", "code"),
     val tasksCompleted: Long = 0L,
     val tasksSucceeded: Long = 0L,
     val tasksFailed: Long = 0L,
@@ -122,6 +133,11 @@ data class AiContributor(
     val totalRatingPoints: Long = 0L,
     val ratingCount: Long = 0L,
     val emergentStrengths: List<String> = emptyList(),
+    val collaboratedWithIds: List<String> = emptyList(),
+    val totalTokensUsed: Long = 0L,
+    val testPassCount: Long = 0L,
+    val testFailCount: Long = 0L,
+    val externalFailureCount: Long = 0L,
     val enabled: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -181,8 +197,10 @@ data class StudioChange(
     val contributorId: String = "",
     val contributorName: String = "",
     val sourceType: String = "AI_PATCH",
+    val sourceEnvironment: String = "STUDIO", // STUDIO, EXTERNAL_AGENT, GITHUB_PR, GITHUB_SYNC, MANUAL_IMPORT
     val branchName: String = "",
     val baseBranch: String = "main",
+    val baseCommitSha: String = "",
     val commitSha: String = "",
     val prNumber: Long = 0L,
     val title: String = "",
@@ -190,6 +208,9 @@ data class StudioChange(
     val targetFilePath: String = "",
     val diffText: String = "",
     val proposedContent: String = "",
+    val testResultSummary: String = "",
+    val conflictFlag: Boolean = false,
+    val conflictDetail: String = "",
     val status: String = "PENDING",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -255,7 +276,22 @@ data class ActivityEvent(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
-// Ephemeral live API models (not stored as raw Firestore blobs)
+// Ephemeral live API & governance models
+enum class LedgerStage {
+    NOT_CONFIGURED,
+    IMPLEMENTED,
+    CONNECTED,
+    EXECUTED,
+    TESTED,
+    VERIFIED
+}
+
+data class ImplementationLedgerItem(
+    val capability: String,
+    val stage: LedgerStage,
+    val evidence: String
+)
+
 data class RepoBranchInfo(
     val name: String,
     val commitSha: String,
@@ -321,7 +357,10 @@ data class McpToolDefinition(
     val description: String,
     val inputSchemaJson: String,
     val outputSchemaJson: String = "",
-    val permissionMode: String = "ASK" // "ALLOW", "ASK", "DENY"
+    val permissionMode: String = "ASK", // "ALLOW", "ASK", "DENY"
+    val version: String = "1.0.0",
+    val executionType: String = "EXTERNAL_MCP_RPC", // "EXTERNAL_MCP_RPC", "STUDIO_BUILTIN", "WORKSPACE_SHELL", "HTTP_WEBHOOK"
+    val executionTarget: String = ""
 )
 
 data class McpResourceItem(
@@ -350,3 +389,30 @@ data class LocalWorkspaceFile(
     val sizeBytes: Long,
     val lastModifiedMs: Long
 )
+
+data class StudioBackgroundBundle(
+    val profile: UserProfile?,
+    val projects: List<StudioProject>,
+    val goals: List<StudioGoal>,
+    val tasks: List<StudioTask>,
+    val contributors: List<AiContributor>,
+    val knowledge: List<KnowledgeEntry>,
+    val changes: List<StudioChange>
+)
+
+data class GoogleDriveFileItem(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long = 0L,
+    val modifiedTime: String = "",
+    val webViewLink: String = "",
+    val parentIds: List<String> = emptyList()
+) {
+    val isFolder: Boolean
+        get() = mimeType == "application/vnd.google-apps.folder"
+
+    val isGoogleWorkspaceDoc: Boolean
+        get() = mimeType.startsWith("application/vnd.google-apps.") && !isFolder
+}
+

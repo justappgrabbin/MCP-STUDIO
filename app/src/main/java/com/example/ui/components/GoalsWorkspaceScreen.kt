@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -15,11 +19,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.StudioGoal
@@ -30,18 +33,49 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.StudioDashboardState
 import com.example.ui.viewmodel.StudioViewModel
 
+internal fun resolveUriDisplayName(context: android.content.Context, uri: Uri): String {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) {
+                val n = cursor.getString(idx)
+                if (!n.isNullOrBlank()) return n
+            }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "imported_document.txt" } ?: "imported_document.txt"
+}
+
 @Composable
 fun GoalsWorkspaceScreen(
     dash: StudioDashboardState,
     viewModel: StudioViewModel,
     onNavigate: (StudioSection) -> Unit
 ) {
+    val context = LocalContext.current
     val activeProject = dash.selectedProject
     val projectGoals = remember(dash.goals, activeProject?.id) {
         if (activeProject == null) dash.goals else dash.goals.filter { it.projectId == activeProject.id }
     }
+    val driveState by viewModel.driveState.collectAsState()
     var showCreateDialog by remember { mutableStateOf(false) }
     var goalToRedirect by remember { mutableStateOf<StudioGoal?>(null) }
+    var pendingImportGoalId by remember { mutableStateOf<String?>(null) }
+    var showDriveBrowser by remember { mutableStateOf(false) }
+    var driveGoalId by remember { mutableStateOf<String?>(null) }
+
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val name = resolveUriDisplayName(context, uri)
+            viewModel.importProjectFileOrArchive(
+                uri = uri,
+                displayName = name,
+                goalId = pendingImportGoalId,
+                importAsContribution = false
+            )
+        }
+        pendingImportGoalId = null
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -53,8 +87,17 @@ fun GoalsWorkspaceScreen(
                 activeProject = activeProject,
                 goals = projectGoals,
                 pendingChangesCount = dash.changes.count { it.status == "PENDING" },
+                driveConnected = driveState.isConnected,
                 onSyncNow = { viewModel.syncProjectNow() },
                 onNewGoal = { showCreateDialog = true },
+                onImportMaterial = {
+                    pendingImportGoalId = null
+                    importLauncher.launch(arrayOf("*/*"))
+                },
+                onOpenDrive = {
+                    driveGoalId = null
+                    showDriveBrowser = true
+                },
                 onConnectProject = { onNavigate(StudioSection.PROJECTS) },
                 isSyncing = dash.isSyncing
             )
@@ -90,6 +133,14 @@ fun GoalsWorkspaceScreen(
                 onDecompose = { viewModel.decomposeGoalWithAi(goal) },
                 onApproveGoal = { viewModel.updateGoalReview(goal, "COMPLETED") },
                 onRedirectGoal = { goalToRedirect = goal },
+                onAttachMaterial = {
+                    pendingImportGoalId = goal.id
+                    importLauncher.launch(arrayOf("*/*"))
+                },
+                onAttachDrive = {
+                    driveGoalId = goal.id
+                    showDriveBrowser = true
+                },
                 onOpenTasks = { onNavigate(StudioSection.TASKS) },
                 onRunTask = { viewModel.runTaskWithAssignedAi(it) }
             )
@@ -116,6 +167,20 @@ fun GoalsWorkspaceScreen(
             }
         )
     }
+
+    if (showDriveBrowser) {
+        GoogleDriveBrowserDialog(
+            driveState = driveState,
+            accountEmail = dash.profile?.email.orEmpty(),
+            targetGoalId = driveGoalId,
+            hasActiveProject = activeProject != null,
+            viewModel = viewModel,
+            onDismiss = {
+                showDriveBrowser = false
+                driveGoalId = null
+            }
+        )
+    }
 }
 
 @Composable
@@ -123,8 +188,11 @@ private fun GoalHeroBanner(
     activeProject: StudioProject?,
     goals: List<StudioGoal>,
     pendingChangesCount: Int,
+    driveConnected: Boolean,
     onSyncNow: () -> Unit,
     onNewGoal: () -> Unit,
+    onImportMaterial: () -> Unit,
+    onOpenDrive: () -> Unit,
     onConnectProject: () -> Unit,
     isSyncing: Boolean
 ) {
@@ -138,15 +206,12 @@ private fun GoalHeroBanner(
             Image(
                 painter = painterResource(id = R.drawable.img_studio_hero),
                 contentDescription = null,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(175.dp),
+                modifier = Modifier.matchParentSize(),
                 contentScale = ContentScale.Crop
             )
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(175.dp)
+                    .matchParentSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(StudioObsidian.copy(alpha = 0.45f), StudioSurface.copy(alpha = 0.96f))
@@ -182,6 +247,10 @@ private fun GoalHeroBanner(
                 ) {
                     StatusLedBadge(label = "${goals.size} Goals", color = UltravioletPrimary)
                     StatusLedBadge(label = "$pendingChangesCount Pending Diffs", color = MauveAccent)
+                    StatusLedBadge(
+                        label = if (driveConnected) "Drive Linked" else "Drive",
+                        color = if (driveConnected) LedEmerald else MauveMuted
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -208,8 +277,34 @@ private fun GoalHeroBanner(
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (activeProject != null) "Sync Repo" else "Projects")
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (activeProject != null) "Sync" else "Projects")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onImportMaterial,
+                        enabled = activeProject != null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("import_spec_button")
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = "Import spec or archive", modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Import File")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenDrive,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("goals_google_drive_button")
+                    ) {
+                        Icon(Icons.Default.CloudSync, contentDescription = "Browse Google Drive", modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Google Drive")
                     }
                 }
             }
@@ -224,6 +319,8 @@ private fun GoalDetailCard(
     onDecompose: () -> Unit,
     onApproveGoal: () -> Unit,
     onRedirectGoal: () -> Unit,
+    onAttachMaterial: () -> Unit,
+    onAttachDrive: () -> Unit,
     onOpenTasks: () -> Unit,
     onRunTask: (StudioTask) -> Unit
 ) {
@@ -306,8 +403,26 @@ private fun GoalDetailCard(
                 style = MaterialTheme.typography.labelMedium,
                 color = StudioTextSecondary
             )
-            TextButton(onClick = onOpenTasks) {
-                Text("Inspect All")
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = onAttachMaterial,
+                    modifier = Modifier.testTag("attach_goal_material_${goal.id}")
+                ) {
+                    Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("Local")
+                }
+                TextButton(
+                    onClick = onAttachDrive,
+                    modifier = Modifier.testTag("attach_goal_drive_${goal.id}")
+                ) {
+                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("Drive")
+                }
+                TextButton(onClick = onOpenTasks) {
+                    Text("Tasks")
+                }
             }
         }
 

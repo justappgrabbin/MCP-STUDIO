@@ -30,7 +30,6 @@ import com.example.ui.viewmodel.StudioViewModel
 import kotlinx.coroutines.launch
 
 private fun iconForSection(section: StudioSection): ImageVector = when (section) {
-    StudioSection.STUDIO_HUB -> Icons.Default.Hub
     StudioSection.GOALS -> Icons.Default.Flag
     StudioSection.PROJECTS -> Icons.Default.FolderSpecial
     StudioSection.WORKFORCE -> Icons.Default.Groups
@@ -48,7 +47,7 @@ private fun iconForSection(section: StudioSection): ImageVector = when (section)
 }
 
 private enum class StudioHub(val label: String, val icon: ImageVector, val sections: List<StudioSection>) {
-    GOALS_HUB("Goals", Icons.Default.Flag, listOf(StudioSection.STUDIO_HUB, StudioSection.GOALS, StudioSection.PROJECTS)),
+    GOALS_HUB("Goals", Icons.Default.Flag, listOf(StudioSection.GOALS, StudioSection.PROJECTS)),
     WORKFORCE_HUB("Workforce", Icons.Default.Groups, listOf(StudioSection.WORKFORCE, StudioSection.TASKS, StudioSection.ACTIVITY)),
     DEV_HUB("Code", Icons.Default.Code, listOf(StudioSection.DEV_WORKSPACE, StudioSection.TERMINAL, StudioSection.CHANGES)),
     MCP_CHAT_HUB("MCP & AI", Icons.Default.Extension, listOf(StudioSection.MCP_STUDIO, StudioSection.AI_CHAT, StudioSection.KNOWLEDGE)),
@@ -73,11 +72,17 @@ fun StudioMainScreen(
     val isTerminalRunning by viewModel.isTerminalRunning.collectAsStateWithLifecycle()
 
     var currentSection by remember { mutableStateOf(StudioSection.GOALS) }
+    var desktopCockpitMode by remember { mutableStateOf(false) }
+    var cockpitSplitFraction by remember { mutableStateOf(0.52f) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
-    BackHandler(enabled = currentSection != StudioSection.GOALS) {
-        currentSection = StudioSection.GOALS
+    BackHandler(enabled = currentSection != StudioSection.GOALS || desktopCockpitMode) {
+        if (desktopCockpitMode) {
+            desktopCockpitMode = false
+        } else {
+            currentSection = StudioSection.GOALS
+        }
     }
 
     when (val state = dashState) {
@@ -129,6 +134,9 @@ fun StudioMainScreen(
                                 currentSection = currentSection,
                                 dash = dash,
                                 showMenuIcon = showMenuIcon,
+                                isWide = isWide,
+                                desktopCockpitMode = desktopCockpitMode,
+                                onToggleCockpit = { desktopCockpitMode = !desktopCockpitMode },
                                 onOpenDrawer = { scope.launch { drawerState.open() } },
                                 onSelectProject = { viewModel.selectProject(it) },
                                 onSyncNow = { viewModel.syncProjectNow() }
@@ -168,7 +176,7 @@ fun StudioMainScreen(
                         ) {
                             // Sub-navigation strip for the active hub
                             val activeHub = hubForSection(currentSection)
-                            if (activeHub.sections.size > 1) {
+                            if (activeHub.sections.size > 1 && !(isWide && desktopCockpitMode)) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -223,23 +231,104 @@ fun StudioMainScreen(
                                 }
                             }
 
-                            Box(modifier = Modifier.weight(1f)) {
-                                when (currentSection) {
-                                    StudioSection.STUDIO_HUB -> StudioHubScreen(dash, viewModel)
-                                    StudioSection.GOALS -> GoalsWorkspaceScreen(dash, viewModel) { currentSection = it }
-                                    StudioSection.PROJECTS -> ProjectsScreen(dash, githubState, viewModel)
-                                    StudioSection.WORKFORCE -> AiWorkforceScreen(dash, viewModel)
-                                    StudioSection.TASKS -> TasksScreen(dash, viewModel)
-                                    StudioSection.CHANGES -> ChangesInboxScreen(dash, githubState, viewModel)
-                                    StudioSection.DEV_WORKSPACE -> DeveloperWorkspaceScreen(dash, githubState, terminalState, viewModel)
-                                    StudioSection.TERMINAL -> TerminalScreen(dash, terminalState, isTerminalRunning, viewModel)
-                                    StudioSection.MCP_STUDIO -> McpStudioScreen(dash, mcpState, viewModel)
-                                    StudioSection.AI_CHAT -> AiChatScreen(dash, chatState, viewModel)
-                                    StudioSection.LIVE_PREVIEW -> LivePreviewScreen(dash, deploymentsState, viewModel)
-                                    StudioSection.DEPLOYMENTS -> DeploymentsScreen(dash, githubState, deploymentsState, viewModel)
-                                    StudioSection.KNOWLEDGE -> KnowledgeScreen(dash, viewModel)
-                                    StudioSection.ACTIVITY -> ActivityCenterScreen(dash, viewModel)
-                                    StudioSection.CONNECTIONS -> ConnectionsSettingsScreen(dash, viewModel, onSignedOut)
+                            if (isWide && desktopCockpitMode) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(StudioSurface.copy(alpha = 0.65f))
+                                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    StatusLedBadge(label = "DESKTOP 4-PANE COCKPIT", color = UltravioletPrimary)
+                                    Text("Split ${(cockpitSplitFraction * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MauveAccent)
+                                    Slider(
+                                        value = cockpitSplitFraction,
+                                        onValueChange = { cockpitSplitFraction = it.coerceIn(0.32f, 0.68f) },
+                                        valueRange = 0.32f..0.68f,
+                                        modifier = Modifier.width(180.dp)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .padding(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(cockpitSplitFraction)
+                                            .fillMaxHeight(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(0.58f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, StudioBorder),
+                                            color = StudioSurface.copy(alpha = 0.4f)
+                                        ) {
+                                            DeveloperWorkspaceScreen(dash, githubState, terminalState, viewModel)
+                                        }
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(0.42f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, StudioBorder),
+                                            color = StudioSurface.copy(alpha = 0.4f)
+                                        ) {
+                                            TerminalScreen(dash, terminalState, isTerminalRunning, viewModel)
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f - cockpitSplitFraction)
+                                            .fillMaxHeight(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(0.5f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, StudioBorder),
+                                            color = StudioSurface.copy(alpha = 0.4f)
+                                        ) {
+                                            AiChatScreen(dash, chatState, viewModel)
+                                        }
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(0.5f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, StudioBorder),
+                                            color = StudioSurface.copy(alpha = 0.4f)
+                                        ) {
+                                            LivePreviewScreen(dash, deploymentsState, terminalState, viewModel)
+                                        }
+                                    }
+                                }
+                            } else {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    when (currentSection) {
+                                        StudioSection.GOALS -> GoalsWorkspaceScreen(dash, viewModel) { currentSection = it }
+                                        StudioSection.PROJECTS -> ProjectsScreen(dash, githubState, viewModel)
+                                        StudioSection.WORKFORCE -> AiWorkforceScreen(dash, viewModel)
+                                        StudioSection.TASKS -> TasksScreen(dash, viewModel)
+                                        StudioSection.CHANGES -> ChangesInboxScreen(dash, githubState, viewModel)
+                                        StudioSection.DEV_WORKSPACE -> DeveloperWorkspaceScreen(dash, githubState, terminalState, viewModel)
+                                        StudioSection.TERMINAL -> TerminalScreen(dash, terminalState, isTerminalRunning, viewModel)
+                                        StudioSection.MCP_STUDIO -> McpStudioScreen(dash, mcpState, viewModel)
+                                        StudioSection.AI_CHAT -> AiChatScreen(dash, chatState, viewModel)
+                                        StudioSection.LIVE_PREVIEW -> LivePreviewScreen(dash, deploymentsState, terminalState, viewModel)
+                                        StudioSection.DEPLOYMENTS -> DeploymentsScreen(dash, githubState, deploymentsState, viewModel)
+                                        StudioSection.KNOWLEDGE -> KnowledgeScreen(dash, viewModel)
+                                        StudioSection.ACTIVITY -> ActivityCenterScreen(dash, viewModel)
+                                        StudioSection.CONNECTIONS -> ConnectionsSettingsScreen(dash, viewModel, onSignedOut)
+                                    }
                                 }
                             }
                         }
@@ -252,7 +341,10 @@ fun StudioMainScreen(
                             StudioDrawerContent(
                                 currentSection = currentSection,
                                 dash = dash,
-                                onSelectSection = { currentSection = it }
+                                onSelectSection = {
+                                    desktopCockpitMode = false
+                                    currentSection = it
+                                }
                             )
                         }
                     ) {
@@ -286,6 +378,9 @@ private fun StudioTopBar(
     currentSection: StudioSection,
     dash: StudioDashboardState,
     showMenuIcon: Boolean,
+    isWide: Boolean,
+    desktopCockpitMode: Boolean,
+    onToggleCockpit: () -> Unit,
     onOpenDrawer: () -> Unit,
     onSelectProject: (String) -> Unit,
     onSyncNow: () -> Unit
@@ -311,7 +406,7 @@ private fun StudioTopBar(
         title = {
             Column {
                 Text(
-                    text = currentSection.label,
+                    text = if (isWide && desktopCockpitMode) "Desktop Cockpit" else currentSection.label,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -344,6 +439,18 @@ private fun StudioTopBar(
             }
         },
         actions = {
+            if (isWide) {
+                FilterChip(
+                    selected = desktopCockpitMode,
+                    onClick = onToggleCockpit,
+                    leadingIcon = {
+                        Icon(Icons.Default.ViewQuilt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("Desktop Cockpit") },
+                    modifier = Modifier.testTag("desktop_cockpit_toggle")
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             val attentionCount = dash.activity.count { it.requiresAttention }
             if (attentionCount > 0) {
                 StatusLedBadge(label = "$attentionCount Alerts", color = LedAmber)

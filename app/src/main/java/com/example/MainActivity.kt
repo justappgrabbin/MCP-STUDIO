@@ -15,6 +15,7 @@ import com.example.data.local.LocalTerminalEngine
 import com.example.data.remote.DeploymentClient
 import com.example.data.remote.ExternalAiProviderClient
 import com.example.data.remote.GitHubApiClient
+import com.example.data.remote.GoogleDriveClient
 import com.example.data.remote.McpClient
 import com.example.data.repository.StudioRepository
 import com.example.domain.ai.AiWorkforceEngine
@@ -75,10 +76,12 @@ fun AppContent() {
                         val ghClient = GitHubApiClient()
                         val mcpClient = McpClient()
                         val depClient = DeploymentClient(ghClient)
+                        val driveClient = GoogleDriveClient()
                         val terminalEngine = LocalTerminalEngine(app)
                         val externalAi = ExternalAiProviderClient()
                         val aiEngine = AiWorkforceEngine(externalAi, vault)
                         StudioViewModel(
+                            applicationContext = app,
                             currentUserId = uid,
                             userDisplayName = user.displayName ?: "Studio Operator",
                             userEmail = user.email.orEmpty(),
@@ -88,7 +91,8 @@ fun AppContent() {
                             mcpClient = mcpClient,
                             deploymentClient = depClient,
                             terminalEngine = terminalEngine,
-                            aiEngine = aiEngine
+                            aiEngine = aiEngine,
+                            googleDriveClient = driveClient
                         )
                     }
                 }

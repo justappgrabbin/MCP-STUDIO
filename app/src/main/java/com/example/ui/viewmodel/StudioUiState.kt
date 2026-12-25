@@ -1,6 +1,6 @@
 package com.example.ui.viewmodel
 
-import com.example.core.security.UiState
+import com.example.data.remote.StudioMcpServerStatus
 import com.example.domain.model.*
 
 data class StudioDashboardState(
@@ -43,7 +43,11 @@ data class McpLiveState(
     val executions: List<McpExecutionRecord> = emptyList(),
     val lastResourcePreview: String = "",
     val lastPromptPreview: String = "",
-    val isBusy: Boolean = false
+    val lastServerTestOutput: String = "",
+    val lastSelfTestSummary: String = "",
+    val selfTestPassed: Boolean? = null,
+    val isBusy: Boolean = false,
+    val studioServerStatus: StudioMcpServerStatus = StudioMcpServerStatus()
 )
 
 data class ChatLiveState(
@@ -70,7 +74,11 @@ data class TerminalLiveState(
     val activeFileContent: String = "",
     val originalFileContent: String = "",
     val pendingDangerousCommand: String? = null,
-    val envVars: Map<String, String> = emptyMap()
+    val envVars: Map<String, String> = emptyMap(),
+    val executionMode: String = "ANDROID_SANDBOX", // ANDROID_SANDBOX or LINUX_CONTAINER
+    val linuxContainerUrl: String = "",
+    val linuxContainerOnline: Boolean = false,
+    val linuxContainerInfo: String = ""
 )
 
 data class DeploymentsLiveState(
@@ -78,4 +86,18 @@ data class DeploymentsLiveState(
     val isLoading: Boolean = false,
     val previewRefreshNonce: Int = 0,
     val previewErrors: List<String> = emptyList()
+)
+
+data class GoogleDriveLiveState(
+    val isConnected: Boolean = false,
+    val accountEmail: String = "",
+    val currentFolderId: String = "root",
+    val folderTrail: List<Pair<String, String>> = listOf("root" to "My Drive"),
+    val searchQuery: String = "",
+    val files: List<GoogleDriveFileItem> = emptyList(),
+    val previewFileName: String = "",
+    val previewFileContent: String = "",
+    val lastSyncedDriveLink: String = "",
+    val isLoading: Boolean = false,
+    val error: String? = null
 )

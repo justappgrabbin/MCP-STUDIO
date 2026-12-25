@@ -44,7 +44,13 @@ service cloud.firestore {
              (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
              data.syncIntervalSeconds is int && data.syncIntervalSeconds >= 15 && data.syncIntervalSeconds <= 3600 &&
              data.requireApprovalForMerge is bool &&
-             data.requireApprovalForShell is bool;
+             data.requireApprovalForShell is bool &&
+             (!('autoSyncEnabled' in data) || data.autoSyncEnabled is bool) &&
+             (!('autoAdvanceTasksEnabled' in data) || data.autoAdvanceTasksEnabled is bool) &&
+             (!('maxAutoTasksPerCycle' in data) || (data.maxAutoTasksPerCycle is int && data.maxAutoTasksPerCycle >= 0 && data.maxAutoTasksPerCycle <= 10)) &&
+             (!('backgroundPaused' in data) || data.backgroundPaused is bool) &&
+             (!('lastBackgroundLeaseAtMs' in data) || (data.lastBackgroundLeaseAtMs is int && data.lastBackgroundLeaseAtMs >= 0)) &&
+             (!('activeLeaseWorkerId' in data) || (data.activeLeaseWorkerId is string && data.activeLeaseWorkerId.size() <= 128));
     }
 
     function isValidProject(data, userId) {
@@ -92,7 +98,10 @@ service cloud.firestore {
              (!('dependsOnTaskIds' in data) || isStringList(data.dependsOnTaskIds, 10, 128)) &&
              data.status in ['PENDING', 'IN_PROGRESS', 'NEEDS_REVIEW', 'APPROVED', 'REJECTED', 'BLOCKED', 'COMPLETED'] &&
              (!('evidenceSummary' in data) || (data.evidenceSummary is string && data.evidenceSummary.size() <= 4000)) &&
-             data.qualityRating is int && data.qualityRating >= 0 && data.qualityRating <= 5;
+             data.qualityRating is int && data.qualityRating >= 0 && data.qualityRating <= 5 &&
+             (!('lastFailureCause' in data) || data.lastFailureCause in ['', 'NONE', 'CONTRIBUTOR_LIMITATION', 'MISSING_CREDENTIALS', 'UNAVAILABLE_TOOL', 'INADEQUATE_CONTEXT', 'ENVIRONMENT_FAILURE']) &&
+             (!('verificationStatus' in data) || data.verificationStatus in ['UNVERIFIED', 'PASSED', 'FAILED']) &&
+             (!('estimatedTokens' in data) || (data.estimatedTokens is int && data.estimatedTokens >= 0 && data.estimatedTokens <= 10000000));
     }
 
     function isValidContributor(data, userId) {
@@ -100,8 +109,10 @@ service cloud.firestore {
              data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
              data.providerType in ['FIREBASE_GEMINI', 'OPENAI', 'ANTHROPIC', 'CUSTOM_OPENAI_COMPAT', 'MCP_AGENT'] &&
              data.modelId is string && data.modelId.size() <= 120 &&
+             (!('modelVersion' in data) || (data.modelVersion is string && data.modelVersion.size() <= 60)) &&
              (!('endpointUrl' in data) || (data.endpointUrl is string && data.endpointUrl.size() <= 500)) &&
              (!('discoveredTools' in data) || isStringList(data.discoveredTools, 30, 120)) &&
+             (!('supportedModalities' in data) || isStringList(data.supportedModalities, 10, 40)) &&
              data.tasksCompleted is int && data.tasksCompleted >= 0 && data.tasksCompleted <= 1000000 &&
              data.tasksSucceeded is int && data.tasksSucceeded >= 0 && data.tasksSucceeded <= 1000000 &&
              data.tasksFailed is int && data.tasksFailed >= 0 && data.tasksFailed <= 1000000 &&
@@ -109,6 +120,11 @@ service cloud.firestore {
              data.totalRatingPoints is int && data.totalRatingPoints >= 0 && data.totalRatingPoints <= 1000000 &&
              data.ratingCount is int && data.ratingCount >= 0 && data.ratingCount <= 1000000 &&
              (!('emergentStrengths' in data) || isStringList(data.emergentStrengths, 10, 100)) &&
+             (!('collaboratedWithIds' in data) || isStringList(data.collaboratedWithIds, 20, 128)) &&
+             (!('totalTokensUsed' in data) || (data.totalTokensUsed is int && data.totalTokensUsed >= 0)) &&
+             (!('testPassCount' in data) || (data.testPassCount is int && data.testPassCount >= 0 && data.testPassCount <= 1000000)) &&
+             (!('testFailCount' in data) || (data.testFailCount is int && data.testFailCount >= 0 && data.testFailCount <= 1000000)) &&
+             (!('externalFailureCount' in data) || (data.externalFailureCount is int && data.externalFailureCount >= 0 && data.externalFailureCount <= 1000000)) &&
              data.enabled is bool;
     }
 
@@ -148,8 +164,10 @@ service cloud.firestore {
              (!('contributorId' in data) || (data.contributorId is string && data.contributorId.size() <= 128)) &&
              (!('contributorName' in data) || (data.contributorName is string && data.contributorName.size() <= 100)) &&
              data.sourceType in ['AI_PATCH', 'GITHUB_PR', 'EXTERNAL_COMMIT'] &&
+             (!('sourceEnvironment' in data) || (data.sourceEnvironment is string && data.sourceEnvironment.size() <= 60)) &&
              (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 120)) &&
              (!('baseBranch' in data) || (data.baseBranch is string && data.baseBranch.size() <= 120)) &&
+             (!('baseCommitSha' in data) || (data.baseCommitSha is string && data.baseCommitSha.size() <= 80)) &&
              (!('commitSha' in data) || (data.commitSha is string && data.commitSha.size() <= 80)) &&
              (!('prNumber' in data) || (data.prNumber is int && data.prNumber >= 0 && data.prNumber <= 10000000)) &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
@@ -157,6 +175,9 @@ service cloud.firestore {
              (!('targetFilePath' in data) || (data.targetFilePath is string && data.targetFilePath.size() <= 400)) &&
              (!('diffText' in data) || (data.diffText is string && data.diffText.size() <= 40000)) &&
              (!('proposedContent' in data) || (data.proposedContent is string && data.proposedContent.size() <= 60000)) &&
+             (!('testResultSummary' in data) || (data.testResultSummary is string && data.testResultSummary.size() <= 2000)) &&
+             (!('conflictFlag' in data) || data.conflictFlag is bool) &&
+             (!('conflictDetail' in data) || (data.conflictDetail is string && data.conflictDetail.size() <= 1000)) &&
              data.status in ['PENDING', 'APPROVED', 'MERGED', 'REJECTED', 'REVERTED'];
     }
 
@@ -209,7 +230,7 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
                        incoming().keys().hasAll(['userId', 'displayName', 'syncIntervalSeconds', 'requireApprovalForMerge', 'requireApprovalForShell', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'syncIntervalSeconds', 'requireApprovalForMerge', 'requireApprovalForShell', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'syncIntervalSeconds', 'requireApprovalForMerge', 'requireApprovalForShell', 'autoSyncEnabled', 'autoAdvanceTasksEnabled', 'maxAutoTasksPerCycle', 'backgroundPaused', 'lastBackgroundLeaseAtMs', 'activeLeaseWorkerId', 'createdAt', 'updatedAt']) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidUserProfile(incoming(), userId);
@@ -220,7 +241,7 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'syncIntervalSeconds', 'requireApprovalForMerge', 'requireApprovalForShell', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'syncIntervalSeconds', 'requireApprovalForMerge', 'requireApprovalForShell', 'autoSyncEnabled', 'autoAdvanceTasksEnabled', 'maxAutoTasksPerCycle', 'backgroundPaused', 'lastBackgroundLeaseAtMs', 'activeLeaseWorkerId', 'updatedAt']);
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
@@ -278,7 +299,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(taskId) &&
                          incoming().keys().hasAll(['userId', 'projectId', 'goalId', 'title', 'status', 'qualityRating', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'projectId', 'goalId', 'title', 'description', 'acceptanceCriteria', 'assignedContributorId', 'assignedContributorName', 'assignmentRationale', 'collaboratorIds', 'dependsOnTaskIds', 'status', 'evidenceSummary', 'qualityRating', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'projectId', 'goalId', 'title', 'description', 'acceptanceCriteria', 'assignedContributorId', 'assignedContributorName', 'assignmentRationale', 'collaboratorIds', 'dependsOnTaskIds', 'status', 'evidenceSummary', 'qualityRating', 'lastFailureCause', 'verificationStatus', 'estimatedTokens', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidTask(incoming(), userId);
@@ -291,7 +312,7 @@ service cloud.firestore {
                          incoming().goalId == existing().goalId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidTimestamp(incoming().updatedAt) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'acceptanceCriteria', 'assignedContributorId', 'assignedContributorName', 'assignmentRationale', 'collaboratorIds', 'dependsOnTaskIds', 'status', 'evidenceSummary', 'qualityRating', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'acceptanceCriteria', 'assignedContributorId', 'assignedContributorName', 'assignmentRationale', 'collaboratorIds', 'dependsOnTaskIds', 'status', 'evidenceSummary', 'qualityRating', 'lastFailureCause', 'verificationStatus', 'estimatedTokens', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(taskId);
       }
@@ -303,7 +324,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(contributorId) &&
                          incoming().keys().hasAll(['userId', 'name', 'providerType', 'modelId', 'tasksCompleted', 'tasksSucceeded', 'tasksFailed', 'avgLatencyMs', 'totalRatingPoints', 'ratingCount', 'enabled', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'name', 'providerType', 'modelId', 'endpointUrl', 'discoveredTools', 'tasksCompleted', 'tasksSucceeded', 'tasksFailed', 'avgLatencyMs', 'totalRatingPoints', 'ratingCount', 'emergentStrengths', 'enabled', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'providerType', 'modelId', 'modelVersion', 'endpointUrl', 'discoveredTools', 'supportedModalities', 'tasksCompleted', 'tasksSucceeded', 'tasksFailed', 'avgLatencyMs', 'totalRatingPoints', 'ratingCount', 'emergentStrengths', 'collaboratedWithIds', 'totalTokensUsed', 'testPassCount', 'testFailCount', 'externalFailureCount', 'enabled', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidContributor(incoming(), userId);
@@ -314,7 +335,7 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidTimestamp(incoming().updatedAt) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'providerType', 'modelId', 'endpointUrl', 'discoveredTools', 'tasksCompleted', 'tasksSucceeded', 'tasksFailed', 'avgLatencyMs', 'totalRatingPoints', 'ratingCount', 'emergentStrengths', 'enabled', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'providerType', 'modelId', 'modelVersion', 'endpointUrl', 'discoveredTools', 'supportedModalities', 'tasksCompleted', 'tasksSucceeded', 'tasksFailed', 'avgLatencyMs', 'totalRatingPoints', 'ratingCount', 'emergentStrengths', 'collaboratedWithIds', 'totalTokensUsed', 'testPassCount', 'testFailCount', 'externalFailureCount', 'enabled', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(contributorId);
       }
@@ -365,7 +386,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(changeId) &&
                          incoming().keys().hasAll(['userId', 'projectId', 'sourceType', 'title', 'status', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'projectId', 'goalId', 'taskId', 'contributorId', 'contributorName', 'sourceType', 'branchName', 'baseBranch', 'commitSha', 'prNumber', 'title', 'summary', 'targetFilePath', 'diffText', 'proposedContent', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'projectId', 'goalId', 'taskId', 'contributorId', 'contributorName', 'sourceType', 'sourceEnvironment', 'branchName', 'baseBranch', 'baseCommitSha', 'commitSha', 'prNumber', 'title', 'summary', 'targetFilePath', 'diffText', 'proposedContent', 'testResultSummary', 'conflictFlag', 'conflictDetail', 'status', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidChange(incoming(), userId);
@@ -377,7 +398,7 @@ service cloud.firestore {
                          incoming().projectId == existing().projectId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidTimestamp(incoming().updatedAt) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['branchName', 'baseBranch', 'commitSha', 'prNumber', 'title', 'summary', 'targetFilePath', 'diffText', 'proposedContent', 'status', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['sourceEnvironment', 'branchName', 'baseBranch', 'baseCommitSha', 'commitSha', 'prNumber', 'title', 'summary', 'targetFilePath', 'diffText', 'proposedContent', 'testResultSummary', 'conflictFlag', 'conflictDetail', 'status', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(changeId);
       }

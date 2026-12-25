@@ -356,3 +356,128 @@ test("Cross-user isolation, shadow updates, @DocumentId id-field rejection, and 
     })
   );
 });
+
+test("Expanded orchestration governance, failure attribution, verification, and conflict fields enforce strict validation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 5000);
+
+  // Valid expanded profile with background orchestration & autonomy controls
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Adaya Carter",
+      email: "adayacarter8@gmail.com",
+      syncIntervalSeconds: 30,
+      requireApprovalForMerge: true,
+      requireApprovalForShell: true,
+      autoSyncEnabled: true,
+      autoAdvanceTasksEnabled: true,
+      maxAutoTasksPerCycle: 3,
+      backgroundPaused: false,
+      lastBackgroundLeaseAtMs: Date.now() - 1000,
+      activeLeaseWorkerId: "worker_1",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Out-of-bounds maxAutoTasksPerCycle (> 10) must fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      maxAutoTasksPerCycle: 50,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Expanded task & failure attribution + verification status
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("tasks").doc("task_ext").set({
+      userId: ALICE_UID,
+      projectId: "proj_1",
+      goalId: "goal_1",
+      title: "Verify API contract",
+      description: "Validate response schema",
+      acceptanceCriteria: "Tests green",
+      assignedContributorId: "contrib_ext",
+      assignedContributorName: "External CLI Agent",
+      assignmentRationale: "Specializes in contract tests",
+      collaboratorIds: [],
+      dependsOnTaskIds: [],
+      status: "BLOCKED",
+      evidenceSummary: "Missing token",
+      qualityRating: 0,
+      lastFailureCause: "MISSING_CREDENTIALS",
+      verificationStatus: "FAILED",
+      estimatedTokens: 1420,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Invalid failure cause enum must fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("tasks").doc("task_ext").update({
+      lastFailureCause: "MADE_UP_CAUSE",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Expanded contributor telemetry + MCP_AGENT type
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("contributors").doc("contrib_ext").set({
+      userId: ALICE_UID,
+      name: "External CLI Agent",
+      providerType: "MCP_AGENT",
+      modelId: "agent-cli-v2",
+      modelVersion: "2.1.0",
+      endpointUrl: "http://127.0.0.1:9000/mcp",
+      discoveredTools: ["studio_submit_contribution"],
+      supportedModalities: ["code", "shell"],
+      tasksCompleted: 3,
+      tasksSucceeded: 2,
+      tasksFailed: 1,
+      avgLatencyMs: 850,
+      totalRatingPoints: 14,
+      ratingCount: 3,
+      emergentStrengths: ["Integration tests"],
+      collaboratedWithIds: ["contrib_1"],
+      totalTokensUsed: 4800,
+      testPassCount: 2,
+      testFailCount: 0,
+      externalFailureCount: 1,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Expanded change provenance & conflict tracking
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("changes").doc("chg_ext").set({
+      userId: ALICE_UID,
+      projectId: "proj_1",
+      goalId: "goal_1",
+      taskId: "task_ext",
+      contributorId: "contrib_ext",
+      contributorName: "External CLI Agent",
+      sourceType: "AI_PATCH",
+      sourceEnvironment: "EXTERNAL_AGENT",
+      branchName: "ext/api-contract",
+      baseBranch: "main",
+      baseCommitSha: "abc1234",
+      commitSha: "",
+      prNumber: 0,
+      title: "Fix schema check",
+      summary: "Submitted over Studio MCP Server",
+      targetFilePath: "src/schema.ts",
+      diffText: "+export const ok = true;",
+      proposedContent: "export const ok = true;",
+      testResultSummary: "PASS: 4 assertions",
+      conflictFlag: true,
+      conflictDetail: "Base SHA differs from active HEAD def5678",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});

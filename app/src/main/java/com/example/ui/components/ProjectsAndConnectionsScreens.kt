@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,9 +15,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import com.example.R
 import com.example.core.security.CredentialVault
 import com.example.domain.model.StudioProject
 import com.example.ui.theme.*
@@ -292,6 +296,16 @@ fun ConnectionsSettingsScreen(
     var customKey by remember { mutableStateOf("") }
 
     val profile = dash.profile
+    val mcpState = viewModel.mcpState.collectAsState().value
+    val terminalState = viewModel.terminalState.collectAsState().value
+    val driveState = viewModel.driveState.collectAsState().value
+    var showDriveBrowser by remember { mutableStateOf(false) }
+    var driveConnectError by remember { mutableStateOf<String?>(null) }
+    val launchDriveOAuth = rememberGoogleDriveConnectAction(
+        viewModel = viewModel,
+        accountEmail = profile?.email.orEmpty(),
+        onError = { driveConnectError = it }
+    )
     var syncInterval by remember(profile?.syncIntervalSeconds) {
         mutableStateOf((profile?.syncIntervalSeconds ?: 60L).toString())
     }
@@ -300,6 +314,35 @@ fun ConnectionsSettingsScreen(
     }
     var requireShellApproval by remember(profile?.requireApprovalForShell) {
         mutableStateOf(profile?.requireApprovalForShell ?: true)
+    }
+    var autoSyncEnabled by remember(profile?.autoSyncEnabled) {
+        mutableStateOf(profile?.autoSyncEnabled ?: true)
+    }
+    var autoAdvanceTasks by remember(profile?.autoAdvanceTasksEnabled) {
+        mutableStateOf(profile?.autoAdvanceTasksEnabled ?: false)
+    }
+    var maxAutoTasks by remember(profile?.maxAutoTasksPerCycle) {
+        mutableStateOf((profile?.maxAutoTasksPerCycle ?: 2L).toString())
+    }
+    var backgroundPaused by remember(profile?.backgroundPaused) {
+        mutableStateOf(profile?.backgroundPaused ?: false)
+    }
+    var studioToken by remember { mutableStateOf(viewModel.getStudioMcpToken()) }
+    var linuxContainerUrl by remember(terminalState.linuxContainerUrl) {
+        mutableStateOf(terminalState.linuxContainerUrl.ifBlank { "http://127.0.0.1:8787/mcp" })
+    }
+    var linuxContainerToken by remember { mutableStateOf("") }
+
+    val exportLinuxZipLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportLinuxContainerBundle(uri)
+        }
+    }
+
+    val ledgerItems = remember(dash, mcpState, driveState) {
+        viewModel.computeImplementationLedger(dash)
     }
 
     LazyColumn(
@@ -328,6 +371,158 @@ fun ConnectionsSettingsScreen(
                     Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Sign Out")
+                }
+            }
+        }
+
+        item {
+            McpServerSettingsSection(
+                mcpState = mcpState,
+                studioToken = studioToken,
+                onTokenUpdated = { studioToken = it },
+                viewModel = viewModel
+            )
+        }
+
+        item {
+            StudioCard(borderColor = if (terminalState.linuxContainerOnline) LedEmerald else StudioBorderBright) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Optional Linux Container Runtime", style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary)
+                        Text(
+                            "Run isolated Ubuntu/Docker, Crostini, Android Linux VM, or remote Linux container tools via MCP",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MauveAccent
+                        )
+                    }
+                    StatusLedBadge(
+                        label = if (terminalState.linuxContainerOnline) "CONNECTED" else "OPTIONAL",
+                        color = if (terminalState.linuxContainerOnline) LedEmerald else LedCyan
+                    )
+                }
+                Text(
+                    "Option 1: Save the container bundle (.zip with Dockerfile, docker-compose.yml, start.sh, and Python MCP server) for Docker, Podman, or Android Linux Terminal. Option 2: Connect directly to any running Linux MCP endpoint below.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioTextSecondary
+                )
+                OutlinedButton(
+                    onClick = { exportLinuxZipLauncher.launch("mcp-studio-linux-container.zip") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("download_linux_container_bundle_button")
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Download Linux Container Bundle (.zip)")
+                }
+                OutlinedTextField(
+                    value = linuxContainerUrl,
+                    onValueChange = { linuxContainerUrl = it },
+                    label = { Text("Linux Container MCP URL (http://127.0.0.1:8787/mcp or LAN IP)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = linuxContainerToken,
+                    onValueChange = { linuxContainerToken = it },
+                    label = { Text("Container Bearer Token (${viewModel.getMaskedCredential(CredentialVault.KEY_LINUX_CONTAINER_TOKEN)})") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (terminalState.linuxContainerInfo.isNotBlank()) {
+                    MonoCodeBox(text = terminalState.linuxContainerInfo, maxHeightDp = 95)
+                }
+                Button(
+                    onClick = { viewModel.configureAndVerifyLinuxContainer(linuxContainerUrl, linuxContainerToken) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("verify_linux_container_button")
+                ) {
+                    Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Connect & Verify Linux Container")
+                }
+            }
+        }
+
+        item {
+            StudioCard(borderColor = if (driveState.isConnected) LedEmerald else StudioBorderBright) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.drive_section_title), style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary)
+                        Text(
+                            if (driveState.isConnected) "Connected as ${driveState.accountEmail} • scopes: drive.readonly, drive.file"
+                            else "OAuth access to browse Google Docs, specs, and sync project briefs",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MauveAccent
+                        )
+                    }
+                    StatusLedBadge(
+                        label = if (driveState.isConnected) "CONNECTED" else "NOT LINKED",
+                        color = if (driveState.isConnected) LedEmerald else MauveMuted
+                    )
+                }
+                val errText = driveConnectError ?: driveState.error
+                if (!errText.isNullOrBlank()) {
+                    Text(errText, style = MaterialTheme.typography.bodySmall, color = LedRose)
+                }
+                if (driveState.lastSyncedDriveLink.isNotBlank()) {
+                    Text(
+                        "Last Drive sync: ${driveState.lastSyncedDriveLink}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LedCyan
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            driveConnectError = null
+                            launchDriveOAuth()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("connect_google_drive_button")
+                    ) {
+                        Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (driveState.isConnected) "Refresh OAuth" else stringResource(R.string.drive_connect_cta))
+                    }
+                    if (driveState.isConnected) {
+                        FilledTonalButton(
+                            onClick = {
+                                showDriveBrowser = true
+                                viewModel.refreshDriveFiles()
+                            },
+                            modifier = Modifier.testTag("browse_google_drive_button")
+                        ) {
+                            Text(stringResource(R.string.drive_browse_cta))
+                        }
+                    }
+                }
+                if (driveState.isConnected) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { viewModel.syncActiveProjectBriefToDrive() },
+                            enabled = dash.selectedProject != null,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.drive_sync_brief_cta))
+                        }
+                        OutlinedButton(onClick = { viewModel.disconnectGoogleDrive() }) {
+                            Text(stringResource(R.string.drive_disconnect_cta), color = LedRose)
+                        }
+                    }
                 }
             }
         }
@@ -411,7 +606,24 @@ fun ConnectionsSettingsScreen(
 
         item {
             StudioCard {
-                Text("Governance & Continuous Sync", style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Persistent WorkManager & Autonomy", style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary)
+                    StatusLedBadge(
+                        label = if (backgroundPaused) "PAUSED" else "ACTIVE",
+                        color = if (backgroundPaused) LedAmber else LedEmerald
+                    )
+                }
+                if ((profile?.lastBackgroundLeaseAtMs ?: 0L) > 0L) {
+                    Text(
+                        "Last background lease: ${profile?.activeLeaseWorkerId?.ifBlank { "released" }} (${profile?.lastBackgroundLeaseAtMs})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LedCyan
+                    )
+                }
                 OutlinedTextField(
                     value = syncInterval,
                     onValueChange = { syncInterval = it.filter { ch -> ch.isDigit() } },
@@ -419,6 +631,29 @@ fun ConnectionsSettingsScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = maxAutoTasks,
+                    onValueChange = { maxAutoTasks = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Autonomy Budget (max auto-dispatched tasks/cycle, 0-10)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Background Repo & Deployment Sync", style = MaterialTheme.typography.bodyMedium, color = StudioTextPrimary, modifier = Modifier.weight(1f))
+                    Switch(checked = autoSyncEnabled, onCheckedChange = { autoSyncEnabled = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Autonomous Task Advancement (background)", style = MaterialTheme.typography.bodyMedium, color = StudioTextPrimary, modifier = Modifier.weight(1f))
+                    Switch(checked = autoAdvanceTasks, onCheckedChange = { autoAdvanceTasks = it })
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -435,17 +670,83 @@ fun ConnectionsSettingsScreen(
                     Text("Gate destructive shell commands", style = MaterialTheme.typography.bodyMedium, color = StudioTextPrimary, modifier = Modifier.weight(1f))
                     Switch(checked = requireShellApproval, onCheckedChange = { requireShellApproval = it })
                 }
-                Button(
-                    onClick = {
-                        val secs = syncInterval.toLongOrNull() ?: 60L
-                        viewModel.saveGovernanceSettings(secs, requireMergeApproval, requireShellApproval)
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Save Governance Policy")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val secs = syncInterval.toLongOrNull() ?: 60L
+                            val budget = maxAutoTasks.toLongOrNull() ?: 2L
+                            viewModel.saveGovernanceSettings(
+                                syncIntervalSec = secs,
+                                requireMergeApproval = requireMergeApproval,
+                                requireShellApproval = requireShellApproval,
+                                autoSyncEnabled = autoSyncEnabled,
+                                autoAdvanceTasksEnabled = autoAdvanceTasks,
+                                maxAutoTasksPerCycle = budget,
+                                backgroundPaused = backgroundPaused
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Save Policy")
+                    }
+                    OutlinedButton(onClick = { viewModel.toggleBackgroundPaused() }) {
+                        Text(if (backgroundPaused) "Resume" else "Pause")
+                    }
+                    FilledTonalButton(onClick = { viewModel.triggerBackgroundWorkerNow() }) {
+                        Text("Run Now")
+                    }
                 }
             }
         }
+
+        item {
+            StudioCard(borderColor = StudioBorderBright) {
+                Text("Implementation & Verification Ledger", style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary)
+                Text(
+                    "Live runtime verification status derived strictly from connected services, execution traces, and tests.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioTextSecondary
+                )
+                ledgerItems.forEach { entry ->
+                    val badgeColor = when (entry.stage.name) {
+                        "VERIFIED", "TESTED" -> LedEmerald
+                        "EXECUTED", "CONNECTED" -> LedCyan
+                        "IMPLEMENTED" -> LedAmber
+                        else -> MauveMuted
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = StudioSurfaceElevated,
+                        border = BorderStroke(1.dp, StudioBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(entry.capability, style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
+                                Text(entry.evidence, style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+                            }
+                            StatusLedBadge(label = entry.stage.name, color = badgeColor)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDriveBrowser) {
+        GoogleDriveBrowserDialog(
+            driveState = driveState,
+            accountEmail = profile?.email.orEmpty(),
+            targetGoalId = null,
+            hasActiveProject = dash.selectedProject != null,
+            viewModel = viewModel,
+            onDismiss = { showDriveBrowser = false }
+        )
     }
 }
 

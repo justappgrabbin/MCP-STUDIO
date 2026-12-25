@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated studio operator profile and governance preferences.",
+      "description": "Authenticated studio operator profile, governance preferences, and persistent background execution budget/lease.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -11,6 +11,12 @@
         "syncIntervalSeconds": { "type": "integer" },
         "requireApprovalForMerge": { "type": "boolean" },
         "requireApprovalForShell": { "type": "boolean" },
+        "autoSyncEnabled": { "type": "boolean" },
+        "autoAdvanceTasksEnabled": { "type": "boolean" },
+        "maxAutoTasksPerCycle": { "type": "integer" },
+        "backgroundPaused": { "type": "boolean" },
+        "lastBackgroundLeaseAtMs": { "type": "integer" },
+        "activeLeaseWorkerId": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -63,7 +69,7 @@
     },
     "StudioTask": {
       "title": "StudioTask",
-      "description": "Goal-derived actionable task assigned dynamically to AI contributors based on performance.",
+      "description": "Goal-derived actionable task assigned dynamically to AI contributors with failure attribution and test verification.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -80,6 +86,9 @@
         "status": { "type": "string", "enum": ["PENDING", "IN_PROGRESS", "NEEDS_REVIEW", "APPROVED", "REJECTED", "BLOCKED", "COMPLETED"] },
         "evidenceSummary": { "type": "string" },
         "qualityRating": { "type": "integer" },
+        "lastFailureCause": { "type": "string" },
+        "verificationStatus": { "type": "string" },
+        "estimatedTokens": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -87,15 +96,17 @@
     },
     "AiContributor": {
       "title": "AiContributor",
-      "description": "Connected AI model, provider, or MCP agent whose capability profile evolves from actual outcomes.",
+      "description": "Connected AI model, provider, or external agent whose capability profile evolves from actual outcomes.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "name": { "type": "string" },
         "providerType": { "type": "string", "enum": ["FIREBASE_GEMINI", "OPENAI", "ANTHROPIC", "CUSTOM_OPENAI_COMPAT", "MCP_AGENT"] },
         "modelId": { "type": "string" },
+        "modelVersion": { "type": "string" },
         "endpointUrl": { "type": "string" },
         "discoveredTools": { "type": "array" },
+        "supportedModalities": { "type": "array" },
         "tasksCompleted": { "type": "integer" },
         "tasksSucceeded": { "type": "integer" },
         "tasksFailed": { "type": "integer" },
@@ -103,6 +114,11 @@
         "totalRatingPoints": { "type": "integer" },
         "ratingCount": { "type": "integer" },
         "emergentStrengths": { "type": "array" },
+        "collaboratedWithIds": { "type": "array" },
+        "totalTokensUsed": { "type": "integer" },
+        "testPassCount": { "type": "integer" },
+        "testFailCount": { "type": "integer" },
+        "externalFailureCount": { "type": "integer" },
         "enabled": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -152,7 +168,7 @@
     },
     "StudioChange": {
       "title": "StudioChange",
-      "description": "Unified change inbox item representing AI patches, GitHub PRs, or external commits.",
+      "description": "Unified change inbox item representing AI patches, external agent submissions, GitHub PRs, or external commits with conflict & provenance tracking.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -162,8 +178,10 @@
         "contributorId": { "type": "string" },
         "contributorName": { "type": "string" },
         "sourceType": { "type": "string", "enum": ["AI_PATCH", "GITHUB_PR", "EXTERNAL_COMMIT"] },
+        "sourceEnvironment": { "type": "string" },
         "branchName": { "type": "string" },
         "baseBranch": { "type": "string" },
+        "baseCommitSha": { "type": "string" },
         "commitSha": { "type": "string" },
         "prNumber": { "type": "integer" },
         "title": { "type": "string" },
@@ -171,6 +189,9 @@
         "targetFilePath": { "type": "string" },
         "diffText": { "type": "string" },
         "proposedContent": { "type": "string" },
+        "testResultSummary": { "type": "string" },
+        "conflictFlag": { "type": "boolean" },
+        "conflictDetail": { "type": "string" },
         "status": { "type": "string", "enum": ["PENDING", "APPROVED", "MERGED", "REJECTED", "REVERTED"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

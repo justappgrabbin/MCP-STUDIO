@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">MCP Studio</string>
+    <string name="drive_section_title">Google Drive OAuth</string>
+    <string name="drive_connect_cta">Connect Google Drive</string>
+    <string name="drive_disconnect_cta">Disconnect</string>
+    <string name="drive_browse_cta">Browse Drive</string>
+    <string name="drive_sync_brief_cta">Sync Brief to Drive</string>
 </resources>

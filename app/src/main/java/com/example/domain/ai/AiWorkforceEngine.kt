@@ -178,8 +178,8 @@ class AiWorkforceEngine(
 
         val start = System.currentTimeMillis()
         val rosterSummary = activeRoster.joinToString("\n") { c ->
-            val rate = if (c.tasksCompleted == 0L) "No prior tasks (untested)" else "${c.successRatePercent}% success over ${c.tasksCompleted} tasks, avg ${c.avgLatencyMs}ms, rating ${"%.1f".format(c.averageRating)}/5"
-            "- id=${c.id} | name=${c.name} | provider=${c.providerType} | model=${c.modelId} | trackRecord=[$rate] | emergentStrengths=${c.emergentStrengths} | tools=${c.discoveredTools}"
+            val rate = if (c.tasksCompleted == 0L) "Untested" else "${c.successRatePercent}% success (${c.tasksSucceeded}/${c.tasksCompleted}), avg ${c.avgLatencyMs}ms, rating ${"%.1f".format(c.averageRating)}/5"
+            "- id=${c.id} | name=${c.name} | provider=${c.providerType} | model=${c.modelId}@${c.modelVersion.ifBlank { "latest" }} | modalities=${c.supportedModalities} | trackRecord=[$rate, tests=${c.testPassCount}pass/${c.testFailCount}fail, infraFailuresIgnored=${c.externalFailureCount}, tokens=${c.totalTokensUsed}] | emergentStrengths=${c.emergentStrengths} | collabPartners=${c.collaboratedWithIds} | tools=${c.discoveredTools}"
         }
 
         val knowledgeSummary = knowledge.take(25).joinToString("\n") { k ->
@@ -504,5 +504,22 @@ class AiWorkforceEngine(
             "unavailable", "overloaded", "high demand", "resource exhausted",
             "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
         )
+
+        fun classifyFailureCause(errorMessage: String): String {
+            val lower = errorMessage.lowercase()
+            return when {
+                "api key" in lower || "missing" in lower && "key" in lower ||
+                    "401" in lower || "403" in lower || "unauthorized" in lower ||
+                    "app check" in lower || "token" in lower && "invalid" in lower -> "MISSING_CREDENTIALS"
+                "mcp" in lower && ("offline" in lower || "unknown" in lower || "not bound" in lower) ||
+                    "executable implementation" in lower || "tool" in lower && "unavailable" in lower -> "UNAVAILABLE_TOOL"
+                "not specified" in lower || "context" in lower && "missing" in lower ||
+                    "no project" in lower -> "INADEQUATE_CONTEXT"
+                "timeout" in lower || "socket" in lower || "unknownhost" in lower ||
+                    "connect" in lower || "429" in lower || "503" in lower || "504" in lower ||
+                    "overloaded" in lower -> "ENVIRONMENT_FAILURE"
+                else -> "CONTRIBUTOR_LIMITATION"
+            }
+        }
     }
 }

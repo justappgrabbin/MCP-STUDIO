@@ -83,6 +83,64 @@ class LocalTerminalEngine(context: Context) {
         return file.readText(StandardCharsets.UTF_8)
     }
 
+    fun importUriIntoWorkspace(
+        context: Context,
+        projectId: String,
+        uri: android.net.Uri,
+        displayName: String
+    ): Result<List<String>> = runCatching {
+        val cleanName = displayName.trim().ifBlank { "imported_file.txt" }
+            .replace(Regex("[^a-zA-Z0-9._\\-/]"), "_")
+        val importedPaths = mutableListOf<String>()
+        val resolver = context.applicationContext.contentResolver
+        resolver.openInputStream(uri)?.use { stream ->
+            if (cleanName.endsWith(".zip", ignoreCase = true)) {
+                java.util.zip.ZipInputStream(java.io.BufferedInputStream(stream)).use { zis ->
+                    var totalBytes = 0L
+                    var fileCount = 0
+                    val buffer = ByteArray(8192)
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (!entry.isDirectory) {
+                            fileCount++
+                            require(fileCount <= 200) { "Archive exceeds 200-file safety limit" }
+                            val destFile = resolveSafePath(projectId, entry.name)
+                            destFile.parentFile?.mkdirs()
+                            java.io.FileOutputStream(destFile).use { fos ->
+                                var entryBytes = 0L
+                                while (true) {
+                                    val count = zis.read(buffer)
+                                    if (count == -1) break
+                                    entryBytes += count
+                                    totalBytes += count
+                                    require(entryBytes <= 5L * 1024L * 1024L && totalBytes <= 20L * 1024L * 1024L) {
+                                        "Archive exceeds 20 MB uncompressed safety limit"
+                                    }
+                                    fos.write(buffer, 0, count)
+                                }
+                            }
+                            val rootCanonical = getProjectRoot(projectId).canonicalPath
+                            importedPaths += destFile.canonicalPath.removePrefix(rootCanonical).trimStart(File.separatorChar)
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            } else {
+                val destFile = resolveSafePath(projectId, cleanName)
+                destFile.parentFile?.mkdirs()
+                java.io.FileOutputStream(destFile).use { fos ->
+                    val bytes = stream.readBytes()
+                    require(bytes.size <= 5 * 1024 * 1024) { "Imported document exceeds 5 MB limit" }
+                    fos.write(bytes)
+                }
+                val rootCanonical = getProjectRoot(projectId).canonicalPath
+                importedPaths += destFile.canonicalPath.removePrefix(rootCanonical).trimStart(File.separatorChar)
+            }
+        } ?: throw IllegalStateException("Unable to open selected document stream")
+        importedPaths
+    }
+
     fun isDestructiveCommand(command: String): Boolean {
         val normalized = command.lowercase()
         val dangerous = listOf(
@@ -107,7 +165,8 @@ class LocalTerminalEngine(context: Context) {
 
         var process: Process? = null
         try {
-            val pb = ProcessBuilder("/system/bin/sh", "-c", trimmed)
+            val shellExecutable = if (File("/system/bin/sh").exists()) "/system/bin/sh" else "/bin/sh"
+            val pb = ProcessBuilder(shellExecutable, "-c", trimmed)
                 .directory(root)
                 .redirectErrorStream(false)
 

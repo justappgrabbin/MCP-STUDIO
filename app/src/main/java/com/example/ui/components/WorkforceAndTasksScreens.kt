@@ -42,6 +42,9 @@ fun AiWorkforceScreen(
         }
 
         items(dash.contributors, key = { it.id }) { contributor ->
+            val activeWorkload = dash.tasks.count {
+                it.assignedContributorId == contributor.id && it.status in listOf("PENDING", "IN_PROGRESS", "NEEDS_REVIEW")
+            }
             StudioCard(
                 borderColor = if (contributor.enabled) StudioBorderBright else StudioBorder
             ) {
@@ -53,7 +56,7 @@ fun AiWorkforceScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(contributor.name, style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary)
                         Text(
-                            "${contributor.providerType} • ${contributor.modelId}",
+                            "${contributor.providerType} • ${contributor.modelId}@${contributor.modelVersion.ifBlank { "latest" }}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MauveAccent
                         )
@@ -75,8 +78,27 @@ fun AiWorkforceScreen(
                         color = if (contributor.tasksCompleted == 0L) MauveMuted
                         else if (contributor.successRatePercent >= 75) LedEmerald else LedAmber
                     )
+                    StatusLedBadge(label = "$activeWorkload Active", color = LedCyan)
                     if (contributor.avgLatencyMs > 0L) {
-                        StatusLedBadge(label = "${contributor.avgLatencyMs}ms avg", color = LedCyan)
+                        StatusLedBadge(label = "${contributor.avgLatencyMs}ms", color = UltravioletPrimary)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (contributor.testPassCount > 0L || contributor.testFailCount > 0L) {
+                        StatusLedBadge(
+                            label = "Tests ${contributor.testPassCount}P/${contributor.testFailCount}F",
+                            color = if (contributor.testFailCount == 0L) LedEmerald else LedAmber
+                        )
+                    }
+                    if (contributor.totalTokensUsed > 0L) {
+                        StatusLedBadge(label = "${contributor.totalTokensUsed} tok", color = MauveMuted)
+                    }
+                    if (contributor.externalFailureCount > 0L) {
+                        StatusLedBadge(label = "${contributor.externalFailureCount} Infra Blk", color = LedAmber)
                     }
                     if (contributor.ratingCount > 0L) {
                         StatusLedBadge(
@@ -85,6 +107,12 @@ fun AiWorkforceScreen(
                         )
                     }
                 }
+
+                Text(
+                    "Modalities: ${contributor.supportedModalities.joinToString(", ")} • Collaborators: ${contributor.collaboratedWithIds.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioTextSecondary
+                )
 
                 if (contributor.emergentStrengths.isNotEmpty()) {
                     Text("Emergent Specializations (Observed)", style = MaterialTheme.typography.labelMedium, color = LedEmerald)
@@ -98,10 +126,19 @@ fun AiWorkforceScreen(
                     }
                 } else {
                     Text(
-                        "No specialization assigned yet—profile will adapt automatically as tasks are completed and reviewed.",
+                        "No specialization assigned yet—profile adapts strictly from observed task outcomes, test results, and reviews.",
                         style = MaterialTheme.typography.bodySmall,
                         color = StudioTextMuted
                     )
+                }
+
+                OutlinedButton(
+                    onClick = { viewModel.testContributorConnection(contributor) },
+                    modifier = Modifier.testTag("test_contributor_${contributor.id}")
+                ) {
+                    Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Verify Connection")
                 }
             }
         }
@@ -110,8 +147,8 @@ fun AiWorkforceScreen(
     if (showAddDialog) {
         AddContributorDialog(
             onDismiss = { showAddDialog = false },
-            onSubmit = { name, provider, model, endpoint, key ->
-                viewModel.addContributor(name, provider, model, endpoint, key)
+            onSubmit = { name, provider, model, version, endpoint, key ->
+                viewModel.addContributor(name, provider, model, endpoint, key, modelVersion = version)
                 showAddDialog = false
             }
         )
@@ -121,11 +158,12 @@ fun AiWorkforceScreen(
 @Composable
 private fun AddContributorDialog(
     onDismiss: () -> Unit,
-    onSubmit: (String, String, String, String, String) -> Unit
+    onSubmit: (String, String, String, String, String, String) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var provider by remember { mutableStateOf("OPENAI") }
     var modelId by remember { mutableStateOf("") }
+    var modelVersion by remember { mutableStateOf("latest") }
     var endpoint by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf("") }
 
@@ -136,24 +174,34 @@ private fun AddContributorDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("FIREBASE_GEMINI", "OPENAI", "ANTHROPIC", "CUSTOM_OPENAI_COMPAT").forEach { p ->
+                    listOf("FIREBASE_GEMINI", "OPENAI", "ANTHROPIC", "CUSTOM_OPENAI_COMPAT", "MCP_AGENT").forEach { p ->
                         FilterChip(
                             selected = provider == p,
                             onClick = { provider = p },
-                            label = { Text(p.substringBefore("_"), style = MaterialTheme.typography.labelSmall) }
+                            label = {
+                                val short = if (p == "MCP_AGENT") "MCP AGENT" else p.substringBefore("_")
+                                Text(short, style = MaterialTheme.typography.labelSmall)
+                            }
                         )
                     }
                 }
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Display Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = modelId, onValueChange = { modelId = it }, label = { Text("Model ID (e.g. gpt-4o, claude-3-5-sonnet-latest)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                if (provider == "CUSTOM_OPENAI_COMPAT") {
-                    OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("Base Endpoint URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = modelId,
+                    onValueChange = { modelId = it },
+                    label = { Text(if (provider == "MCP_AGENT") "Agent Identifier (e.g. cursor-cli, claude-code)" else "Model ID (e.g. gpt-4o, claude-3-5-sonnet-latest)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(value = modelVersion, onValueChange = { modelVersion = it }, label = { Text("Version") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (provider == "CUSTOM_OPENAI_COMPAT" || provider == "MCP_AGENT") {
+                    OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("Endpoint / Webhook URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
                 if (provider != "FIREBASE_GEMINI") {
                     OutlinedTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it },
-                        label = { Text("API Key (optional if saved globally)") },
+                        label = { Text("API Key / Token (optional)") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -162,7 +210,7 @@ private fun AddContributorDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onSubmit(name, provider, modelId, endpoint, apiKey) }) { Text("Connect") }
+            Button(onClick = { onSubmit(name, provider, modelId, modelVersion, endpoint, apiKey) }) { Text("Connect") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
@@ -225,6 +273,20 @@ fun TasksScreen(
                 ) {
                     Text(task.title, style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary, modifier = Modifier.weight(1f))
                     StatusLedBadge(label = task.status, color = statusLedColor(task.status))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (task.verificationStatus != "UNVERIFIED" && task.verificationStatus.isNotBlank()) {
+                        StatusLedBadge(
+                            label = "VERIFY: ${task.verificationStatus}",
+                            color = if (task.verificationStatus == "PASSED") LedEmerald else LedRose
+                        )
+                    }
+                    if (task.lastFailureCause.isNotBlank() && task.lastFailureCause != "NONE") {
+                        StatusLedBadge(label = task.lastFailureCause, color = LedAmber)
+                    }
+                    if (task.estimatedTokens > 0L) {
+                        StatusLedBadge(label = "~${task.estimatedTokens} tok", color = MauveMuted)
+                    }
                 }
                 if (task.description.isNotBlank()) {
                     Text(task.description, style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)

@@ -100,6 +100,12 @@ class StudioRepository(
                     "syncIntervalSeconds" to 60L,
                     "requireApprovalForMerge" to true,
                     "requireApprovalForShell" to true,
+                    "autoSyncEnabled" to true,
+                    "autoAdvanceTasksEnabled" to false,
+                    "maxAutoTasksPerCycle" to 2L,
+                    "backgroundPaused" to false,
+                    "lastBackgroundLeaseAtMs" to 0L,
+                    "activeLeaseWorkerId" to "",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -130,8 +136,10 @@ class StudioRepository(
                 "name" to name,
                 "providerType" to "FIREBASE_GEMINI",
                 "modelId" to modelId,
+                "modelVersion" to "latest",
                 "endpointUrl" to "",
                 "discoveredTools" to emptyList<String>(),
+                "supportedModalities" to listOf("text", "vision", "code", "tools"),
                 "tasksCompleted" to 0L,
                 "tasksSucceeded" to 0L,
                 "tasksFailed" to 0L,
@@ -139,6 +147,11 @@ class StudioRepository(
                 "totalRatingPoints" to 0L,
                 "ratingCount" to 0L,
                 "emergentStrengths" to emptyList<String>(),
+                "collaboratedWithIds" to emptyList<String>(),
+                "totalTokensUsed" to 0L,
+                "testPassCount" to 0L,
+                "testFailCount" to 0L,
+                "externalFailureCount" to 0L,
                 "enabled" to true,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -150,7 +163,11 @@ class StudioRepository(
     suspend fun updateGovernanceSettings(
         syncIntervalSeconds: Long,
         requireApprovalForMerge: Boolean,
-        requireApprovalForShell: Boolean
+        requireApprovalForShell: Boolean,
+        autoSyncEnabled: Boolean = true,
+        autoAdvanceTasksEnabled: Boolean = false,
+        maxAutoTasksPerCycle: Long = 2L,
+        backgroundPaused: Boolean = false
     ): Result<Unit> {
         var path = "users/unknown"
         return try {
@@ -161,6 +178,10 @@ class StudioRepository(
                     "syncIntervalSeconds" to syncIntervalSeconds.coerceIn(15L, 3600L),
                     "requireApprovalForMerge" to requireApprovalForMerge,
                     "requireApprovalForShell" to requireApprovalForShell,
+                    "autoSyncEnabled" to autoSyncEnabled,
+                    "autoAdvanceTasksEnabled" to autoAdvanceTasksEnabled,
+                    "maxAutoTasksPerCycle" to maxAutoTasksPerCycle.coerceIn(0L, 10L),
+                    "backgroundPaused" to backgroundPaused,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -169,6 +190,62 @@ class StudioRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordBackgroundLease(workerId: String): Result<Unit> {
+        var path = "users/unknown"
+        return try {
+            val uid = requireUserId()
+            path = "users/$uid"
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "activeLeaseWorkerId" to workerId.take(128),
+                    "lastBackgroundLeaseAtMs" to System.currentTimeMillis().coerceAtLeast(0L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchBackgroundBundle(): Result<StudioBackgroundBundle> {
+        return try {
+            val uid = requireUserId()
+            val userDoc = db.collection("users").document(uid).get().await()
+                .toObject(UserProfile::class.java)
+            val projects = db.collection("users").document(uid).collection("projects").get().await()
+                .toObjects(StudioProject::class.java)
+            val goals = db.collection("users").document(uid).collection("goals").get().await()
+                .toObjects(StudioGoal::class.java)
+            val tasks = db.collection("users").document(uid).collection("tasks").get().await()
+                .toObjects(StudioTask::class.java)
+            val contributors = db.collection("users").document(uid).collection("contributors").get().await()
+                .toObjects(AiContributor::class.java)
+            val knowledge = db.collection("users").document(uid).collection("knowledge").get().await()
+                .toObjects(KnowledgeEntry::class.java)
+            val changes = db.collection("users").document(uid).collection("changes").get().await()
+                .toObjects(StudioChange::class.java)
+            Result.success(
+                StudioBackgroundBundle(
+                    profile = userDoc,
+                    projects = projects,
+                    goals = goals,
+                    tasks = tasks,
+                    contributors = contributors,
+                    knowledge = knowledge,
+                    changes = changes
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }
@@ -386,6 +463,9 @@ class StudioRepository(
                 "status" to task.status.ifBlank { "PENDING" },
                 "evidenceSummary" to task.evidenceSummary.take(4000),
                 "qualityRating" to task.qualityRating.coerceIn(0L, 5L),
+                "lastFailureCause" to task.lastFailureCause.ifBlank { "NONE" },
+                "verificationStatus" to task.verificationStatus.ifBlank { "UNVERIFIED" },
+                "estimatedTokens" to task.estimatedTokens.coerceIn(0L, 10_000_000L),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -406,7 +486,10 @@ class StudioRepository(
         assignedContributorName: String? = null,
         assignmentRationale: String? = null,
         evidenceSummary: String? = null,
-        qualityRating: Long? = null
+        qualityRating: Long? = null,
+        lastFailureCause: String? = null,
+        verificationStatus: String? = null,
+        estimatedTokens: Long? = null
     ): Result<Unit> {
         var path = "users/unknown/tasks/$taskId"
         return try {
@@ -420,6 +503,9 @@ class StudioRepository(
             assignmentRationale?.let { updates["assignmentRationale"] = it.take(1000) }
             evidenceSummary?.let { updates["evidenceSummary"] = it.take(4000) }
             qualityRating?.let { updates["qualityRating"] = it.coerceIn(0L, 5L) }
+            lastFailureCause?.let { updates["lastFailureCause"] = it }
+            verificationStatus?.let { updates["verificationStatus"] = it }
+            estimatedTokens?.let { updates["estimatedTokens"] = it.coerceIn(0L, 10_000_000L) }
             ref.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -442,8 +528,10 @@ class StudioRepository(
                 "name" to contributor.name.trim().take(100),
                 "providerType" to contributor.providerType,
                 "modelId" to contributor.modelId.trim().take(120),
+                "modelVersion" to contributor.modelVersion.trim().take(60),
                 "endpointUrl" to contributor.endpointUrl.trim().take(500),
                 "discoveredTools" to contributor.discoveredTools.take(30).map { it.take(120) },
+                "supportedModalities" to contributor.supportedModalities.take(10).map { it.take(40) },
                 "tasksCompleted" to 0L,
                 "tasksSucceeded" to 0L,
                 "tasksFailed" to 0L,
@@ -451,6 +539,11 @@ class StudioRepository(
                 "totalRatingPoints" to 0L,
                 "ratingCount" to 0L,
                 "emergentStrengths" to emptyList<String>(),
+                "collaboratedWithIds" to emptyList<String>(),
+                "totalTokensUsed" to 0L,
+                "testPassCount" to 0L,
+                "testFailCount" to 0L,
+                "externalFailureCount" to 0L,
                 "enabled" to contributor.enabled,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -470,20 +563,35 @@ class StudioRepository(
         succeeded: Boolean,
         latencyMs: Long,
         rating: Long = 0L,
-        emergentLabel: String? = null
+        emergentLabel: String? = null,
+        tokensConsumed: Long = 0L,
+        testPassed: Boolean? = null,
+        failureCause: String = "NONE",
+        collaboratorPartnerIds: List<String> = emptyList()
     ): Result<Unit> {
         var path = "users/unknown/contributors/${contributor.id}"
         return try {
             val uid = requireUserId()
             val ref = db.collection("users").document(uid).collection("contributors").document(contributor.id)
             path = ref.path
-            val newCompleted = contributor.tasksCompleted + 1L
+
+            val isExternalInfraFailure = !succeeded && failureCause in listOf(
+                "MISSING_CREDENTIALS",
+                "UNAVAILABLE_TOOL",
+                "INADEQUATE_CONTEXT",
+                "ENVIRONMENT_FAILURE"
+            )
+
+            val newCompleted = contributor.tasksCompleted + if (isExternalInfraFailure) 0L else 1L
             val newSucceeded = contributor.tasksSucceeded + if (succeeded) 1L else 0L
-            val newFailed = contributor.tasksFailed + if (succeeded) 0L else 1L
-            val newAvgLatency = if (contributor.tasksCompleted <= 0L) {
+            val newFailed = contributor.tasksFailed + if (!succeeded && !isExternalInfraFailure) 1L else 0L
+            val newExternalFailed = contributor.externalFailureCount + if (isExternalInfraFailure) 1L else 0L
+            val newAvgLatency = if (newCompleted <= 0L) {
+                latencyMs.coerceIn(0L, 600000L)
+            } else if (contributor.tasksCompleted <= 0L) {
                 latencyMs.coerceIn(0L, 600000L)
             } else {
-                ((contributor.avgLatencyMs * contributor.tasksCompleted) + latencyMs) / newCompleted
+                ((contributor.avgLatencyMs * contributor.tasksCompleted) + latencyMs) / newCompleted.coerceAtLeast(1L)
             }.coerceIn(0L, 600000L)
 
             val newTotalRating = contributor.totalRatingPoints + if (rating in 1L..5L) rating else 0L
@@ -493,16 +601,28 @@ class StudioRepository(
             } else {
                 contributor.emergentStrengths.take(10)
             }
+            val updatedCollabs = if (succeeded && collaboratorPartnerIds.isNotEmpty()) {
+                (contributor.collaboratedWithIds + collaboratorPartnerIds).distinct().take(20)
+            } else {
+                contributor.collaboratedWithIds.take(20)
+            }
+            val newTestPass = contributor.testPassCount + if (testPassed == true) 1L else 0L
+            val newTestFail = contributor.testFailCount + if (testPassed == false) 1L else 0L
 
             ref.update(
                 mapOf(
                     "tasksCompleted" to newCompleted,
                     "tasksSucceeded" to newSucceeded,
                     "tasksFailed" to newFailed,
+                    "externalFailureCount" to newExternalFailed,
                     "avgLatencyMs" to newAvgLatency,
                     "totalRatingPoints" to newTotalRating,
                     "ratingCount" to newRatingCount,
                     "emergentStrengths" to updatedStrengths,
+                    "collaboratedWithIds" to updatedCollabs,
+                    "totalTokensUsed" to (contributor.totalTokensUsed + tokensConsumed.coerceAtLeast(0L)),
+                    "testPassCount" to newTestPass,
+                    "testFailCount" to newTestFail,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -639,8 +759,10 @@ class StudioRepository(
                 "contributorId" to change.contributorId.take(128),
                 "contributorName" to change.contributorName.take(100),
                 "sourceType" to change.sourceType,
+                "sourceEnvironment" to change.sourceEnvironment.ifBlank { "STUDIO" }.take(60),
                 "branchName" to change.branchName.take(120),
                 "baseBranch" to change.baseBranch.take(120),
+                "baseCommitSha" to change.baseCommitSha.take(80),
                 "commitSha" to change.commitSha.take(80),
                 "prNumber" to change.prNumber.coerceAtLeast(0L),
                 "title" to change.title.trim().take(160),
@@ -648,6 +770,9 @@ class StudioRepository(
                 "targetFilePath" to change.targetFilePath.take(400),
                 "diffText" to change.diffText.take(40000),
                 "proposedContent" to change.proposedContent.take(60000),
+                "testResultSummary" to change.testResultSummary.take(2000),
+                "conflictFlag" to change.conflictFlag,
+                "conflictDetail" to change.conflictDetail.take(1000),
                 "status" to change.status.ifBlank { "PENDING" },
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -667,7 +792,10 @@ class StudioRepository(
         status: String,
         commitSha: String? = null,
         prNumber: Long? = null,
-        branchName: String? = null
+        branchName: String? = null,
+        testResultSummary: String? = null,
+        conflictFlag: Boolean? = null,
+        conflictDetail: String? = null
     ): Result<Unit> {
         var path = "users/unknown/changes/$changeId"
         return try {
@@ -681,6 +809,9 @@ class StudioRepository(
             commitSha?.let { updates["commitSha"] = it.take(80) }
             prNumber?.let { updates["prNumber"] = it.coerceAtLeast(0L) }
             branchName?.let { updates["branchName"] = it.take(120) }
+            testResultSummary?.let { updates["testResultSummary"] = it.take(2000) }
+            conflictFlag?.let { updates["conflictFlag"] = it }
+            conflictDetail?.let { updates["conflictDetail"] = it.take(1000) }
             ref.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {

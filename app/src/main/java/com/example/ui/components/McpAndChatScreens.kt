@@ -43,6 +43,7 @@ fun McpStudioScreen(
     var selectedTab by remember { mutableStateOf(0) } // 0=Tools, 1=Resources/Prompts, 2=History/Logs
     var toolToTest by remember { mutableStateOf<McpToolDefinition?>(null) }
     var toolToEdit by remember { mutableStateOf<McpToolDefinition?>(null) }
+    var creatingNewTool by remember { mutableStateOf(false) }
 
     val selectedServer = dash.mcpServers.firstOrNull { it.id == mcpState.selectedServerId }
         ?: dash.mcpServers.firstOrNull()
@@ -61,18 +62,82 @@ fun McpStudioScreen(
         item {
             StudioSectionHeader(
                 title = "MCP Studio",
-                subtitle = "Register MCP servers, inspect JSON schemas, test tools, and govern permissions",
+                subtitle = "Bidirectional MCP Server/Client, validated JSON schemas, custom executable tools, and governance",
                 actionLabel = "Register Server",
                 onActionClick = { showRegisterDialog = true }
             )
+        }
+
+        // Built-in Studio MCP Server card
+        item {
+            val srvStatus = mcpState.studioServerStatus
+            StudioCard(borderColor = if (srvStatus.isRunning) LedEmerald.copy(alpha = 0.7f) else StudioBorderBright) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Built-In Studio MCP Server", style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary)
+                        Text(
+                            if (srvStatus.isRunning) srvStatus.endpointUrl else "HTTP JSON-RPC 2.0 loopback gateway (stopped)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MauveAccent
+                        )
+                    }
+                    StatusLedBadge(
+                        label = if (srvStatus.isRunning) "RUNNING (${srvStatus.totalRequestsHandled} req)" else "STOPPED",
+                        color = if (srvStatus.isRunning) LedEmerald else LedAmber
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            if (srvStatus.isRunning) viewModel.stopStudioMcpServer()
+                            else viewModel.startStudioMcpServer()
+                        },
+                        modifier = Modifier.testTag("mcp_studio_server_toggle")
+                    ) {
+                        Text(if (srvStatus.isRunning) "Stop Server" else "Start Server")
+                    }
+                    OutlinedButton(onClick = { viewModel.invokeStudioMcpRpcTest("initialize", "{}") }) {
+                        Text("initialize")
+                    }
+                    OutlinedButton(onClick = { viewModel.invokeStudioMcpRpcTest("tools/list", "{}") }) {
+                        Text("tools/list")
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.invokeStudioMcpRpcTest(
+                                "tools/call",
+                                """{"name":"studio_get_goals","arguments":{}}"""
+                            )
+                        }
+                    ) { Text("studio_get_goals") }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.invokeStudioMcpRpcTest(
+                                "tools/call",
+                                """{"name":"studio_list_assignments","arguments":{}}"""
+                            )
+                        }
+                    ) { Text("studio_list_assignments") }
+                }
+                if (mcpState.lastServerTestOutput.isNotBlank()) {
+                    Text("Studio MCP RPC Response", style = MaterialTheme.typography.labelSmall, color = LedCyan)
+                    MonoCodeBox(text = mcpState.lastServerTestOutput, maxHeightDp = 160)
+                }
+            }
         }
 
         if (dash.mcpServers.isEmpty()) {
             item {
                 EmptyStudioState(
                     icon = Icons.Default.Extension,
-                    title = "No MCP Servers Registered",
-                    description = "Connect any HTTP / Streamable HTTP / SSE MCP server to discover tools, resources, prompts, and run interactive JSON-RPC diagnostics.",
+                    title = "No External MCP Servers Registered",
+                    description = "Connect any HTTP / Streamable HTTP / SSE MCP server to discover tools, build custom executable tools, and inspect JSON-RPC logs.",
                     actionLabel = "Register MCP Server",
                     onAction = { showRegisterDialog = true }
                 )
@@ -128,6 +193,25 @@ fun McpStudioScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Discover & Health Check")
                         }
+                        OutlinedButton(
+                            onClick = {
+                                creatingNewTool = true
+                                toolToEdit = McpToolDefinition(
+                                    name = "",
+                                    description = "",
+                                    inputSchemaJson = """{"type":"object","properties":{"cmd":{"type":"string"}},"required":[]}""",
+                                    permissionMode = "ASK",
+                                    version = "1.0.0",
+                                    executionType = "WORKSPACE_SHELL",
+                                    executionTarget = "ls -la"
+                                )
+                            },
+                            modifier = Modifier.testTag("add_custom_mcp_tool_button")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("+ Custom Tool")
+                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = selectedTab == 0, onClick = { selectedTab = 0 }, label = { Text("Tools (${tools.size})") })
@@ -146,7 +230,14 @@ fun McpStudioScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(tool.name, style = MaterialTheme.typography.titleSmall, color = UltravioletPrimary, modifier = Modifier.weight(1f))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${tool.name} v${tool.version}", style = MaterialTheme.typography.titleSmall, color = UltravioletPrimary)
+                                    Text(
+                                        "${tool.executionType}${if (tool.executionTarget.isNotBlank()) " → ${tool.executionTarget}" else ""}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LedCyan
+                                    )
+                                }
                                 StatusLedBadge(label = "PERM: ${tool.permissionMode}", color = statusLedColor(tool.permissionMode))
                             }
                             if (tool.description.isNotBlank()) {
@@ -160,7 +251,10 @@ fun McpStudioScreen(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Button(onClick = { toolToTest = tool }) { Text("Execute Tool") }
-                                OutlinedButton(onClick = { toolToEdit = tool }) { Text("Edit Def") }
+                                OutlinedButton(onClick = {
+                                    creatingNewTool = false
+                                    toolToEdit = tool
+                                }) { Text("Edit Def") }
                                 OutlinedButton(
                                     onClick = {
                                         val nextPerm = when (tool.permissionMode) {
@@ -266,6 +360,7 @@ fun McpStudioScreen(
         selectedServer?.let { srv ->
             EditMcpToolDialog(
                 tool = tool,
+                isNew = creatingNewTool,
                 onDismiss = { toolToEdit = null },
                 onSave = { updated ->
                     viewModel.updateMcpToolDefinition(srv, updated)
@@ -325,24 +420,40 @@ private fun ExecuteMcpToolDialog(
     onRun: (String) -> Unit
 ) {
     var argsJson by remember { mutableStateOf("{}") }
+    val argsValidation = remember(argsJson, tool.inputSchemaJson) {
+        McpClient.validateArgumentsAgainstSchema(tool.inputSchemaJson, argsJson)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = StudioSurfaceElevated,
-        title = { Text("Execute ${tool.name}", color = StudioTextPrimary) },
+        title = { Text("Execute ${tool.name} v${tool.version}", color = StudioTextPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Schema:", style = MaterialTheme.typography.labelSmall, color = MauveAccent)
+                Text("${tool.executionType} • Schema:", style = MaterialTheme.typography.labelSmall, color = MauveAccent)
                 MonoCodeBox(text = tool.inputSchemaJson, maxHeightDp = 110)
                 OutlinedTextField(
                     value = argsJson,
                     onValueChange = { argsJson = it },
                     label = { Text("JSON Arguments") },
                     minLines = 3,
+                    isError = argsValidation.isFailure,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (argsValidation.isFailure) {
+                    Text(
+                        argsValidation.exceptionOrNull()?.message ?: "Invalid arguments",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LedRose
+                    )
+                }
             }
         },
-        confirmButton = { Button(onClick = { onRun(argsJson) }) { Text("Invoke") } },
+        confirmButton = {
+            Button(
+                onClick = { onRun(argsJson) },
+                enabled = argsValidation.isSuccess
+            ) { Text("Invoke") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
@@ -350,22 +461,106 @@ private fun ExecuteMcpToolDialog(
 @Composable
 private fun EditMcpToolDialog(
     tool: McpToolDefinition,
+    isNew: Boolean,
     onDismiss: () -> Unit,
     onSave: (McpToolDefinition) -> Unit
 ) {
+    var name by remember { mutableStateOf(tool.name) }
+    var version by remember { mutableStateOf(tool.version.ifBlank { "1.0.0" }) }
     var desc by remember { mutableStateOf(tool.description) }
     var schema by remember { mutableStateOf(tool.inputSchemaJson) }
+    var executionType by remember { mutableStateOf(tool.executionType.ifBlank { "EXTERNAL_MCP_RPC" }) }
+    var executionTarget by remember { mutableStateOf(tool.executionTarget) }
+    val schemaValidation = remember(schema) { McpClient.validateSchemaDefinition(schema) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = StudioSurfaceElevated,
-        title = { Text("Edit Tool: ${tool.name}", color = StudioTextPrimary) },
+        title = { Text(if (isNew) "Create Custom Executable Tool" else "Edit Tool: ${tool.name}", color = StudioTextPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { if (isNew) name = it },
+                        enabled = isNew,
+                        label = { Text("Tool Name") },
+                        singleLine = true,
+                        modifier = Modifier.weight(2f)
+                    )
+                    OutlinedTextField(
+                        value = version,
+                        onValueChange = { version = it },
+                        label = { Text("Version") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = schema, onValueChange = { schema = it }, label = { Text("Input Schema JSON") }, minLines = 4, modifier = Modifier.fillMaxWidth())
+                Text("Execution Handler", style = MaterialTheme.typography.labelSmall, color = MauveAccent)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("WORKSPACE_SHELL", "HTTP_WEBHOOK", "STUDIO_BUILTIN", "EXTERNAL_MCP_RPC").forEach { mode ->
+                        FilterChip(
+                            selected = executionType == mode,
+                            onClick = { executionType = mode },
+                            label = { Text(mode.substringBefore("_"), style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                if (executionType != "EXTERNAL_MCP_RPC") {
+                    OutlinedTextField(
+                        value = executionTarget,
+                        onValueChange = { executionTarget = it },
+                        label = {
+                            Text(
+                                when (executionType) {
+                                    "WORKSPACE_SHELL" -> "Shell Command (supports {{arg}})"
+                                    "HTTP_WEBHOOK" -> "Webhook URL (https://...)"
+                                    else -> "Built-in Tool Name (e.g. studio_get_goals)"
+                                }
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                OutlinedTextField(
+                    value = schema,
+                    onValueChange = { schema = it },
+                    label = { Text("Input Schema JSON") },
+                    isError = schemaValidation.isFailure,
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (schemaValidation.isFailure) {
+                    Text(
+                        schemaValidation.exceptionOrNull()?.message ?: "Invalid JSON Schema",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LedRose
+                    )
+                } else {
+                    Text("JSON Schema valid", style = MaterialTheme.typography.labelSmall, color = LedEmerald)
+                }
             }
         },
-        confirmButton = { Button(onClick = { onSave(tool.copy(description = desc, inputSchemaJson = schema)) }) { Text("Save") } },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        tool.copy(
+                            name = name.trim(),
+                            version = version.trim().ifBlank { "1.0.0" },
+                            description = desc.trim(),
+                            inputSchemaJson = schema,
+                            executionType = executionType,
+                            executionTarget = executionTarget.trim()
+                        )
+                    )
+                },
+                enabled = name.isNotBlank() && schemaValidation.isSuccess &&
+                    (executionType == "EXTERNAL_MCP_RPC" || executionTarget.isNotBlank())
+            ) { Text("Save Validated Tool") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

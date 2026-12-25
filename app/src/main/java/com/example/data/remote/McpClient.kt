@@ -292,6 +292,61 @@ class McpClient(
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
+        fun validateSchemaDefinition(schemaJson: String): Result<JSONObject> = runCatching {
+            val obj = JSONObject(schemaJson.ifBlank { "{}" })
+            val type = obj.optString("type", "")
+            if (type.isNotBlank() && type !in listOf("object", "array", "string", "number", "integer", "boolean")) {
+                throw IllegalArgumentException("Unsupported JSON Schema root type: '$type'")
+            }
+            val required = obj.optJSONArray("required")
+            if (required != null) {
+                for (i in 0 until required.length()) {
+                    if (required.opt(i) !is String) {
+                        throw IllegalArgumentException("'required' entry at index $i must be a string")
+                    }
+                }
+            }
+            obj
+        }
+
+        fun validateArgumentsAgainstSchema(schemaJson: String, argsJson: String): Result<JSONObject> = runCatching {
+            val schema = validateSchemaDefinition(schemaJson).getOrThrow()
+            val args = if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
+            val required = schema.optJSONArray("required")
+            if (required != null) {
+                for (i in 0 until required.length()) {
+                    val key = required.getString(i)
+                    if (!args.has(key) || args.isNull(key)) {
+                        throw IllegalArgumentException("Missing required argument '$key'")
+                    }
+                }
+            }
+            val props = schema.optJSONObject("properties")
+            if (props != null) {
+                val keys = args.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val propDef = props.optJSONObject(k) ?: continue
+                    val expectedType = propDef.optString("type", "")
+                    val v = args.opt(k)
+                    when (expectedType) {
+                        "string" -> require(v is String) { "Argument '$k' must be a string" }
+                        "boolean" -> require(v is Boolean) { "Argument '$k' must be a boolean" }
+                        "integer" -> require(v is Int || v is Long) { "Argument '$k' must be an integer" }
+                        "number" -> require(v is Number) { "Argument '$k' must be a number" }
+                        "array" -> require(v is JSONArray) { "Argument '$k' must be an array" }
+                        "object" -> require(v is JSONObject) { "Argument '$k' must be an object" }
+                    }
+                    val enumArr = propDef.optJSONArray("enum")
+                    if (enumArr != null && v != null) {
+                        val allowed = (0 until enumArr.length()).map { enumArr.opt(it)?.toString() }
+                        require(v.toString() in allowed) { "Argument '$k'='$v' not in enum $allowed" }
+                    }
+                }
+            }
+            args
+        }
+
         fun serializeTools(tools: List<McpToolDefinition>): String {
             val arr = JSONArray()
             tools.forEach { t ->
@@ -301,6 +356,9 @@ class McpClient(
                     put("inputSchemaJson", t.inputSchemaJson)
                     put("outputSchemaJson", t.outputSchemaJson)
                     put("permissionMode", t.permissionMode)
+                    put("version", t.version)
+                    put("executionType", t.executionType)
+                    put("executionTarget", t.executionTarget)
                 })
             }
             return arr.toString()
@@ -316,7 +374,10 @@ class McpClient(
                     description = obj.optString("description"),
                     inputSchemaJson = obj.optString("inputSchemaJson", "{}"),
                     outputSchemaJson = obj.optString("outputSchemaJson", ""),
-                    permissionMode = obj.optString("permissionMode", "ASK")
+                    permissionMode = obj.optString("permissionMode", "ASK"),
+                    version = obj.optString("version", "1.0.0"),
+                    executionType = obj.optString("executionType", "EXTERNAL_MCP_RPC"),
+                    executionTarget = obj.optString("executionTarget", "")
                 )
             }
         }.getOrDefault(emptyList())
